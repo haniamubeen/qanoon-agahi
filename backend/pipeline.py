@@ -21,6 +21,8 @@ if str(_BACKEND_DIR) not in sys.path:
 from config import get_config
 from retrieval.search import HybridSearchEngine
 from retrieval.prompt_engine import build_prompt
+from retrieval.guardrails import check_nonsense
+from retrieval.translator import translate_query
 from llm_service.inference import generate_response
 
 from rich.console import Console
@@ -44,25 +46,47 @@ def run_rag_pipeline(query: str, top_k: int = 5) -> dict:
         top_k: Number of documents to retrieve.
 
     Returns:
-        A dict with keys: docs, lawyer, court, steps.
+        A dict with keys: summary, docs, lawyer, court, steps.
     """
+    import gc
+
+    # Step 0: Guardrail check — catch nonsense BEFORE loading anything
+    console.print(f"\n[bold {PISTACHIO}]🛡️ Step 0:[/] Checking query validity…")
+    rejection = check_nonsense(query)
+    if rejection:
+        console.print(f"  [bold red]⛔ Query rejected:[/] Not a valid legal matter.")
+        return rejection
+
     cfg = get_config()
 
-    # Step 1: Retrieve relevant documents
-    console.print(f"\n[bold {PISTACHIO}]🔍 Step 1:[/] Searching legal database…")
+    # Step 1: Translate query to search-optimized English
+    console.print(f"\n[bold {PISTACHIO}]🔄 Step 1:[/] Translating query for search…")
+    search_query = translate_query(query)
+    console.print(f"  [dim]Search query: {search_query}[/dim]")
+
+    # Step 2: Retrieve relevant documents (using translated query)
+    console.print(f"\n[bold {PISTACHIO}]🔍 Step 2:[/] Searching legal database…")
     engine = HybridSearchEngine(cfg)
-    results = engine.search(query, top_k=top_k)
+    results = engine.search(search_query, top_k=top_k)
     
     console.print(f"  [dim]Found {len(results)} relevant documents.[/dim]")
     for i, r in enumerate(results, 1):
         console.print(f"  [dim]{i}. {r['source']} (score: {r['score']:.4f})[/dim]")
 
-    # Step 2: Build the prompt
-    console.print(f"\n[bold {PISTACHIO}]📝 Step 2:[/] Building context prompt…")
+    # Step 3: Build the prompt (using ORIGINAL query so LLM responds in user's language)
+    console.print(f"\n[bold {PISTACHIO}]📝 Step 3:[/] Building context prompt…")
     system_prompt, user_prompt = build_prompt(query, results)
 
-    # Step 3: Generate response from local LLM
-    console.print(f"\n[bold {PISTACHIO}]🤖 Step 3:[/] Generating response from Llama-3…")
+    # ── FREE search engine RAM before Llama-3 runs ───────────────────────
+    # On a 16GB machine, MiniLM + BM25 + ChromaDB consume ~4-5GB.
+    # Ollama needs that RAM for Llama-3 or it swaps to disk and takes minutes.
+    del engine
+    del results
+    gc.collect()
+    console.print(f"  [dim]Search engine unloaded. RAM freed for LLM.[/dim]")
+
+    # Step 4: Generate response from local LLM
+    console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from Llama-3…")
     response = generate_response(system_prompt, user_prompt)
 
     return response

@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Mic, MicOff, Send, Loader2 } from 'lucide-react';
 
-export default function InputBar({ onSend, disabled = false }) {
+export default function InputBar({ onSend, onVoiceSend, disabled = false }) {
   const [isRecording, setIsRecording] = useState(false);
   const [inputText, setInputText]     = useState('');
   const inputRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
 
   // Derive isSending from the disabled prop passed by parent
   const isSending = disabled;
@@ -21,10 +23,43 @@ export default function InputBar({ onSend, disabled = false }) {
     }
   }, [disabled]);
 
-  const handleMicClick = () => {
+  const handleMicClick = async () => {
     if (isSending) return;
-    setIsRecording(prev => !prev);
-    setInputText('');
+    
+    if (!isRecording) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mediaRecorder = new MediaRecorder(stream);
+        mediaRecorderRef.current = mediaRecorder;
+        audioChunksRef.current = [];
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) {
+            audioChunksRef.current.push(e.data);
+          }
+        };
+
+        mediaRecorder.onstop = () => {
+          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+          const audioFile = new File([audioBlob], 'recording.webm', { type: 'audio/webm' });
+          if (onVoiceSend) {
+            onVoiceSend(audioFile);
+          }
+          stream.getTracks().forEach(track => track.stop());
+        };
+
+        mediaRecorder.start();
+        setIsRecording(true);
+        setInputText('');
+      } catch (err) {
+        console.error("Microphone access denied or error:", err);
+      }
+    } else {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setIsRecording(false);
+    }
   };
 
   const handleSend = () => {

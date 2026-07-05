@@ -24,6 +24,10 @@ export default function StructuredResponse({ data }) {
   const court = data.court || 'District Court';
   const steps = data.steps || [];
 
+  // Check if this is a rejected/non-legal query
+  const isRejection = lawyerType === 'N/A' || court === 'N/A';
+  const hasDocs = documents.length > 0 && documents[0] !== '';
+
   return (
     <div className="animate-slide-up w-full flex flex-col gap-4">
 
@@ -42,59 +46,64 @@ export default function StructuredResponse({ data }) {
         </p>
       </div>
 
-      {/* 2-col grid: Documents + Lawyer & Court */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Only show documents + lawyer/court grid for valid legal queries */}
+      {!isRejection && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
-        {/* Documents */}
-        <Section icon={FileText} iconColor="text-amber-500" title="Relevant Documents">
-          <ul className="space-y-2">
-            {documents.map((doc, i) => (
-              <li key={i} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-300 text-sm leading-snug">
-                <div className="w-5 h-5 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <span className="text-amber-600 dark:text-amber-400 text-[10px] font-bold">{i + 1}</span>
-                </div>
-                {doc}
-              </li>
-            ))}
-          </ul>
-        </Section>
+          {/* Documents */}
+          {hasDocs && (
+            <Section icon={FileText} iconColor="text-amber-500" title="Relevant Documents">
+              <ul className="space-y-2">
+                {documents.map((doc, i) => (
+                  <li key={i} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-300 text-sm leading-snug">
+                    <div className="w-5 h-5 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center flex-shrink-0 mt-0.5">
+                      <span className="text-amber-600 dark:text-amber-400 text-[10px] font-bold">{i + 1}</span>
+                    </div>
+                    {doc}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
 
-        {/* Lawyer + Court stacked */}
-        <div className="flex flex-col gap-4">
-          {/* Lawyer */}
-          <div className="flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3">
-            <div>
-              <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-accent-600 dark:text-accent-400 mb-1">
-                Type of Lawyer
-              </span>
-              <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
-                {lawyerType}
-              </span>
+          {/* Lawyer + Court stacked */}
+          <div className="flex flex-col gap-4">
+            {/* Lawyer */}
+            <div className="flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-accent-600 dark:text-accent-400 mb-1">
+                  Type of Lawyer
+                </span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                  {lawyerType}
+                </span>
+              </div>
+              <div className="bg-accent-100 dark:bg-accent-900/60 p-3 rounded-xl flex-shrink-0">
+                <Scale size={22} className="text-accent-700 dark:text-accent-400" />
+              </div>
             </div>
-            <div className="bg-accent-100 dark:bg-accent-900/60 p-3 rounded-xl flex-shrink-0">
-              <Scale size={22} className="text-accent-700 dark:text-accent-400" />
-            </div>
-          </div>
 
-          {/* Court */}
-          <div className="flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3">
-            <div>
-              <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-amber-700 dark:text-amber-400 mb-1">
-                Appropriate Court
-              </span>
-              <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
-                {court}
-              </span>
-            </div>
-            <div className="bg-amber-100 dark:bg-amber-900/40 p-3 rounded-xl flex-shrink-0">
-              <MapPin size={22} className="text-amber-700 dark:text-amber-400" />
+            {/* Court */}
+            <div className="flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-amber-700 dark:text-amber-400 mb-1">
+                  Appropriate Court
+                </span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                  {court}
+                </span>
+              </div>
+              <div className="bg-amber-100 dark:bg-amber-900/40 p-3 rounded-xl flex-shrink-0">
+                <MapPin size={22} className="text-amber-700 dark:text-amber-400" />
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Next Steps — vertical timeline */}
-      <Section icon={ListChecks} iconColor="text-accent-600 dark:text-accent-400" title="Next Steps">
+      {/* Next Steps / Suggestions — vertical timeline */}
+      {steps.length > 0 && (
+        <Section icon={ListChecks} iconColor="text-accent-600 dark:text-accent-400" title={isRejection ? "Suggestions" : "Next Steps"}>
         <ol className="relative flex flex-col gap-0">
           {steps.map((step, i) => (
             <li key={i} className="flex gap-4 relative pb-5 last:pb-0">
@@ -118,7 +127,7 @@ export default function StructuredResponse({ data }) {
           ))}
         </ol>
       </Section>
-
+      )}
       {/* Disclaimer footer */}
       <p className="text-xs text-slate-400 dark:text-dark-muted text-center px-4 leading-relaxed">
         ⚠️ This is an educational summary based on publicly available Pakistani law. It is not legal advice.

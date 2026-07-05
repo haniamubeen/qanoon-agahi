@@ -31,3 +31,7 @@ pydantic>=2.0.0
 # API server (Phase 4)
 fastapi>=0.115.0
 uvicorn>=0.30.0
+
+# Voice Transcription (Phase 5)
+openai-whisper>=20231117
+python-multipart>=0.0.9

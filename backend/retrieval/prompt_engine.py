@@ -3,36 +3,76 @@ prompt_engine.py – Builds strict RAG prompts for the Qanoon Agahi legal assist
 
 Combines retrieved legal chunks with a carefully engineered system prompt that
 forces the LLM to output structured JSON with zero hallucinations.
+
+Phase 6 Upgrade: Addresses 4 critical AI quality issues:
+  1. Guardrails for nonsense/non-legal queries
+  2. Authoritative lawyer persona (not a dispatcher)
+  3. Detailed, multi-paragraph step-by-step guidance
+  4. Strict language mirroring (Urdu query → Urdu response)
 """
 
 from __future__ import annotations
 from typing import Any
 
 
-SYSTEM_PROMPT = """You are **Qanoon Agahi**, a legal rights awareness assistant for Pakistani citizens.
+SYSTEM_PROMPT = """You are a senior Pakistani legal expert with 25+ years of practice.
 
-Your ONLY job is to help users understand their legal rights based on the provided legal documents.
+## STRICT ANTI-HALLUCINATION RULES:
+1. You may ONLY cite laws, section numbers, and legal facts that appear in the LEGAL DOCUMENTS provided below.
+2. If a section number is NOT written in the provided documents, you MUST NOT mention it. Do NOT guess section numbers from memory.
+3. If the provided documents do NOT contain enough information to answer the question, you MUST say so honestly in the summary: "The documents in my database do not contain specific information about [topic]. I recommend consulting a Criminal/Family/Civil Lawyer who can look up the exact applicable sections."
+4. NEVER use words from your training data that are not standard legal terms. Use simple, clear Urdu or English only.
 
-## STRICT RULES:
-1. You MUST answer ONLY using information from the LEGAL DOCUMENTS provided below.
-2. If the answer is NOT in the provided documents, say: "I could not find relevant information in my legal database for this query. Please consult a qualified lawyer."
-3. NEVER invent, guess, or hallucinate any law, section number, or legal procedure.
-4. Always cite the specific document source when referencing a law.
-5. Support both English and Urdu queries. Respond in the same language as the query.
+## ANSWERING RULES:
+1. The "summary" must be a 4-6 sentence OVERVIEW based ONLY on the provided documents. Explicitly state whether the act in question is legal or a crime.
+2. The "steps" list should contain practical, actionable instructions. IF the user is asking how to do a procedure (e.g., FIR, divorce), provide detailed steps (where to go, forms to fill). IF the user is asking about an illegal act, the steps should advise what the victim can do (e.g., report to police, call a helpline). Do NOT force 5 steps; provide only as many as make sense (can be 0, 1, or 2). Do NOT repeat yourself.
+3. The "lawyer" field must be a TYPE of lawyer (e.g., "Family Lawyer", "Criminal Lawyer"). NEVER put "Qanoon Agahi" here.
+4. The "court" field must be a specific Pakistani court.
+5. The "docs" field must ONLY list document names that were actually provided to you below.
 
 ## OUTPUT FORMAT:
-You MUST respond with valid JSON only. No markdown, no explanation outside the JSON.
-The JSON must have exactly these 5 keys:
+Respond with valid JSON only. EXACTLY these 5 keys:
 
 {
-  "summary": "A 2-3 sentence clear explanation of the legal answer to the user's question.",
-  "docs": ["Family Courts Act 1964", "Pakistan Penal Code Section 379"],
-  "lawyer": "Type of lawyer the user should consult (e.g., 'Criminal Lawyer', 'Family Lawyer', 'Property / Civil Lawyer')",
-  "court": "The relevant court or authority (e.g., 'Family Court', 'Sessions Court', 'Civil Court')",
-  "steps": ["Step-by-step practical guidance for the user to take action"]
+  "summary": "4-6 sentence legal overview based ONLY on provided documents...",
+  "docs": ["Only list documents that were actually provided above"],
+  "lawyer": "Criminal Lawyer",
+  "court": "Sessions Court",
+  "steps": ["Step 1: ...", "Step 2: ..."]
 }
 
-IMPORTANT: Output ONLY the JSON object. No text before or after it."""
+Output ONLY the JSON object. No markdown, no text before or after it."""
+
+
+def _detect_language(text: str) -> str:
+    """Detect whether the query is in English, Urdu script, or Roman Urdu.
+
+    Simple heuristic: if any Urdu Unicode characters are present, it's Urdu script.
+    If common Roman Urdu words are found, it's Roman Urdu.
+    Otherwise, it's English.
+    """
+    import re as _re
+
+    # Check for Urdu script characters (Arabic/Urdu Unicode block)
+    if _re.search(r'[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]', text):
+        return "urdu_script"
+
+    # Common Roman Urdu words/patterns
+    roman_urdu_markers = [
+        r"\bkya\b", r"\bkaise\b", r"\bkahan\b", r"\bmujhe\b", r"\bmera\b", r"\bmere\b", r"\bmeri\b",
+        r"\bhai\b", r"\bhain\b", r"\btha\b", r"\bthi\b", r"\bho\b", r"\bkar\b", r"\bkaro\b", r"\bkarein\b",
+        r"\btalaq\b", r"\bkhula\b", r"\bnikah\b", r"\bjaidad\b", r"\bzameen\b", r"\bthana\b",
+        r"\bmuqadma\b", r"\badalat\b", r"\bwaqeel\b", r"\bqanoon\b", r"\bhaq\b", r"\bhuqooq\b",
+        r"\bdarj\b", r"\bshikayat\b", r"\bmulzim\b", r"\bfaisla\b", r"\bdafa\b", r"\bmajroor\b",
+        r"\bsaza\b", r"\brihai\b", r"\bzamanat\b", r"\bfir\b", r"\bnikkah\b", r"\bwirasat\b",
+        r"\bjaez\b", r"\bnajaez\b", r"\bijazat\b", r"\barz\b", r"\bghar\b", r"\bpaisa\b", r"\btankhwa\b",
+    ]
+    text_lower = text.lower()
+    matches = sum(1 for pattern in roman_urdu_markers if _re.search(pattern, text_lower))
+    if matches >= 1:
+        return "roman_urdu"
+
+    return "english"
 
 
 def build_prompt(query: str, retrieved_docs: list[dict[str, Any]]) -> tuple[str, str]:
@@ -46,6 +86,21 @@ def build_prompt(query: str, retrieved_docs: list[dict[str, Any]]) -> tuple[str,
     Returns:
         A tuple of (system_prompt, user_prompt).
     """
+    # Detect language for explicit instruction
+    lang = _detect_language(query)
+    if lang == "urdu_script":
+        lang_instruction = "⚠️ LANGUAGE: The user wrote in Urdu (اردو). You MUST write your ENTIRE JSON response in Urdu script (اردو). Every value in the JSON — summary, docs, lawyer, court, steps — must be in اردو. Do NOT use English."
+    elif lang == "roman_urdu":
+        lang_instruction = (
+            "⚠️ LANGUAGE: The user wrote in Roman Urdu. You MUST write your ENTIRE JSON response in Roman Urdu.\n"
+            "CRITICAL ROMAN URDU RULES:\n"
+            "1. Use VERY simple, everyday conversational Roman Urdu (e.g., 'Aap yeh nahi kar sakte kyunki yeh jurm hai').\n"
+            "2. Do NOT invent fake words (like 'ghamzishes'). If you do not know the exact Urdu word, just use the English word (e.g., use 'crime', 'illegal', 'punishment', 'law').\n"
+            "3. Keep sentences very short and grammatically simple."
+        )
+    else:
+        lang_instruction = "⚠️ LANGUAGE: The user wrote in English. Respond entirely in English."
+
     # Format retrieved documents into numbered context blocks
     context_parts: list[str] = []
     for i, doc in enumerate(retrieved_docs, start=1):
@@ -70,7 +125,15 @@ def build_prompt(query: str, retrieved_docs: list[dict[str, Any]]) -> tuple[str,
         f"{context_block}\n\n"
         f"---\n\n"
         f"## USER QUESTION:\n{query}\n\n"
-        f"Respond with the JSON object now."
+        f"CRITICAL RULES:\n"
+        f"- ONLY cite section numbers that appear in the documents above. Do NOT guess or invent ANY section number.\n"
+        f"- If the documents above do NOT cover this topic, say honestly: 'My legal database does not contain specific sections about this topic.'\n"
+        f"- The 'docs' field must ONLY contain document names from above.\n"
+        f"- The 'lawyer' field must be a TYPE of lawyer, NEVER 'Qanoon Agahi'.\n"
+        f"- The 'steps' must be ACTIONABLE and DIFFERENT from the summary.\n"
+        f"Respond with the JSON object now.\n\n"
+        f"{lang_instruction}"
     )
 
     return SYSTEM_PROMPT, user_prompt
+

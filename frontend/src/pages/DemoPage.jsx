@@ -68,6 +68,50 @@ export default function DemoPage() {
     }
   };
 
+  const handleVoiceSend = async (audioFile) => {
+    if (isLoading) return;
+
+    setError(null);
+    setIsLoading(true);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', audioFile);
+
+      const res = await fetch('http://localhost:8000/api/query/voice', {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!res.ok) {
+        throw new Error(`Server error: ${res.status}`);
+      }
+
+      const data = await res.json();
+
+      const userMsg = { role: 'user', content: data.query };
+      const assistantMsg = { role: 'assistant', content: data.data };
+
+      setMessages(prev => [...prev, userMsg, assistantMsg]);
+
+      // Add to sidebar history
+      const historyEntry = {
+        id: Date.now(),
+        title: data.query.length > 30 ? data.query.slice(0, 30) + '…' : data.query,
+        time: 'Just now',
+        preview: data.query,
+        messages: [...messages, userMsg, assistantMsg],
+      };
+      setChatHistory(prev => [historyEntry, ...prev]);
+      setActiveChat(historyEntry.id);
+
+    } catch (err) {
+      setError(err.message || 'Failed to get voice response. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handlePromptClick = (prompt) => {
     handleSend(prompt);
   };
@@ -251,7 +295,7 @@ export default function DemoPage() {
         {/* Input Footer Area */}
         <div className="flex-none sticky bottom-0 left-0 right-0 z-40 bg-brand-50/90 dark:bg-dark-bg/90 backdrop-blur-md border-t border-brand-200/60 dark:border-dark-border/60 px-4 py-4">
           <div className="max-w-4xl mx-auto relative">
-            <InputBar onSend={handleSend} disabled={isLoading} />
+            <InputBar onSend={handleSend} onVoiceSend={handleVoiceSend} disabled={isLoading} />
           </div>
         </div>
       </div>
