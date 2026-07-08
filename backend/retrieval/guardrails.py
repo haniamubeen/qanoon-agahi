@@ -69,7 +69,7 @@ def check_nonsense(query: str) -> dict | None:
 
     try:
         response = ollama.chat(
-            model="llama3",
+            model="llama3.1",
             messages=[
                 {"role": "system", "content": CLASSIFIER_PROMPT},
                 {"role": "user", "content": query},

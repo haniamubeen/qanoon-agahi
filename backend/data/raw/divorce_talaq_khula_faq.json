@@ -1,0 +1,100 @@
+[
+  {
+    "id": "FAQ-DIVORCE-001",
+    "question_en": "How to file for divorce in Pakistan?",
+    "question_ur": "پاکستان میں طلاق کیسے دی جاتی ہے؟",
+    "answer": "In Pakistan, divorce (Talaq) is the legal right of the HUSBAND to dissolve a marriage. Under Section 7 of the Muslim Family Laws Ordinance 1961, a husband who wishes to divorce his wife must: (1) Pronounce Talaq (this can be oral or written), (2) Send a written notice of Talaq to the Chairman of the local Union Council AND to the wife. The Chairman shall constitute an Arbitration Council to attempt reconciliation. If reconciliation fails, the Talaq becomes effective after 90 days from the date the notice was delivered to the Chairman. During these 90 days, the marriage still legally exists. If the wife is pregnant, the Talaq does not take effect until the pregnancy ends or 90 days pass, whichever is later. IMPORTANT: Talaq is initiated by the HUSBAND. This is different from Khula, which is initiated by the WIFE through Family Court.",
+    "legal_domain": "family",
+    "related_laws": [
+      "Muslim Family Laws Ordinance 1961 - Section 7",
+      "Family Courts Act 1964"
+    ],
+    "required_documents": [
+      "Nikah Nama (Marriage Certificate)",
+      "CNIC of Husband",
+      "Written Talaq Notice (Form-VII)",
+      "Proof of delivery of notice to Union Council"
+    ],
+    "lawyer_type": "Family Lawyer",
+    "court": "Union Council (Arbitration Council)"
+  },
+  {
+    "id": "FAQ-DIVORCE-002",
+    "question_en": "What is the difference between Talaq and Khula in Pakistan?",
+    "question_ur": "طلاق اور خلع میں کیا فرق ہے؟",
+    "answer": "Talaq and Khula are two completely different legal procedures for ending a marriage in Pakistan. TALAQ is the husband's right to unilaterally dissolve the marriage by pronouncing Talaq and sending notice to the Union Council under Section 7 of the Muslim Family Laws Ordinance 1961. The husband does not need court permission. KHULA is the wife's right to seek dissolution of marriage through the Family Court under the Dissolution of Muslim Marriages Act 1939. The wife files a suit for Khula in Family Court stating she cannot live within the limits of marriage. The court may require the wife to return her Haq Mehr (dower) or a portion of it. Key differences: (1) Talaq is initiated by husband, Khula by wife. (2) Talaq goes through Union Council, Khula goes through Family Court. (3) In Talaq, no court filing is needed; in Khula, a formal suit must be filed. (4) Both have a reconciliation period but the process is different.",
+    "legal_domain": "family",
+    "related_laws": [
+      "Muslim Family Laws Ordinance 1961 - Section 7",
+      "Dissolution of Muslim Marriages Act 1939",
+      "Family Courts Act 1964",
+      "West Pakistan Family Courts Rules 1965"
+    ],
+    "required_documents": [
+      "Nikah Nama (Marriage Certificate)",
+      "CNIC of Applicant",
+      "Proof of Haq Mehr details"
+    ],
+    "lawyer_type": "Family Lawyer",
+    "court": "Family Court (District Level)"
+  },
+  {
+    "id": "FAQ-DIVORCE-003",
+    "question_en": "How does a wife file for Khula in Pakistan?",
+    "question_ur": "پاکستان میں خلع کیسے لی جاتی ہے؟",
+    "answer": "Khula is a wife's legal right to seek dissolution of marriage through Family Court. Under the Dissolution of Muslim Marriages Act 1939 and the Family Courts Act 1964, the wife must: (1) Hire a Family Lawyer to file a Suit for Dissolution of Marriage (Khula) in the Family Court having jurisdiction over the area where the wife resides or where the marriage was solemnized. (2) State in the petition that she finds it impossible to live within the limits prescribed by Shariah and she is willing to return her Haq Mehr or a portion thereof. (3) The court will issue notice to the husband and attempt reconciliation through Pre-Trial proceedings. (4) If reconciliation fails, the court shall pass a decree of Khula. The court cannot force the wife to stay in the marriage. As per the Supreme Court of Pakistan's landmark judgment, if the wife insists she cannot live with the husband, the court MUST grant Khula. The decree typically takes 3-6 months. IMPORTANT: Khula is different from Talaq — Khula is initiated by the WIFE through court, while Talaq is initiated by the HUSBAND through the Union Council.",
+    "legal_domain": "family",
+    "related_laws": [
+      "Dissolution of Muslim Marriages Act 1939",
+      "Family Courts Act 1964",
+      "West Pakistan Family Courts Rules 1965",
+      "Muslim Family Laws Ordinance 1961"
+    ],
+    "required_documents": [
+      "Nikah Nama (Marriage Certificate)",
+      "CNIC of Wife",
+      "Details of Haq Mehr",
+      "Proof of residence",
+      "Court Fee Stamp"
+    ],
+    "lawyer_type": "Family Lawyer",
+    "court": "Family Court (District Level)"
+  },
+  {
+    "id": "FAQ-DIVORCE-004",
+    "question_en": "What are the wife's rights after divorce (Talaq) in Pakistan?",
+    "question_ur": "طلاق کے بعد بیوی کے حقوق کیا ہیں؟",
+    "answer": "After Talaq in Pakistan, the wife retains several legal rights: (1) IDDAT MAINTENANCE: The husband must provide maintenance (food, shelter, clothing) during the Iddat period (approximately 3 menstrual cycles or 3 months). This is mandatory under Muslim personal law. (2) HAQ MEHR: If the Haq Mehr (dower) was deferred or unpaid, the wife has the full legal right to claim it. The Haq Mehr amount is mentioned in the Nikah Nama. (3) CHILDREN CUSTODY (Hizanat): Under Muslim personal law, the mother has the right of custody of sons until age 7 and daughters until puberty. This can be contested in Family Court. (4) MAINTENANCE OF CHILDREN: The father is legally obligated to provide maintenance for the children regardless of who has custody, under Section 9 of the Family Courts Act 1964. (5) DOWRY ARTICLES: The wife has the right to take back all her dowry articles (Jahez) and personal belongings. If these are not returned, she can file a suit in Family Court.",
+    "legal_domain": "family",
+    "related_laws": [
+      "Muslim Family Laws Ordinance 1961",
+      "Family Courts Act 1964 - Section 9",
+      "West Pakistan Muslim Personal Law (Shariat) Application Act 1962"
+    ],
+    "required_documents": [
+      "Nikah Nama",
+      "Talaq Notice / Decree",
+      "Dowry List",
+      "CNIC"
+    ],
+    "lawyer_type": "Family Lawyer",
+    "court": "Family Court (District Level)"
+  },
+  {
+    "id": "FAQ-DIVORCE-005",
+    "question_en": "Can a husband take back Talaq in Pakistan?",
+    "question_ur": "کیا شوہر طلاق واپس لے سکتا ہے؟",
+    "answer": "Yes, under Pakistani law a husband can revoke Talaq during the 90-day reconciliation period (Iddat period) mandated by Section 7 of the Muslim Family Laws Ordinance 1961. After the husband sends the Talaq notice to the Union Council, the Arbitration Council is formed. During these 90 days, the husband can revoke the Talaq by: (1) Expressing clear intent to revoke (Ruju) either verbally or in writing. (2) Informing the Union Council Chairman of the revocation. (3) The wife must be informed. However, once the 90-day period expires without revocation, the Talaq becomes IRREVOCABLE and the marriage is legally dissolved. After an irrevocable Talaq, the couple cannot remarry each other unless the wife marries another person, that marriage is naturally dissolved, and then the original couple can remarry with a new Nikah.",
+    "legal_domain": "family",
+    "related_laws": [
+      "Muslim Family Laws Ordinance 1961 - Section 7"
+    ],
+    "required_documents": [
+      "Original Talaq Notice",
+      "CNIC of Husband",
+      "Written Revocation Notice"
+    ],
+    "lawyer_type": "N/A",
+    "court": "Union Council (Arbitration Council)"
+  }
+]

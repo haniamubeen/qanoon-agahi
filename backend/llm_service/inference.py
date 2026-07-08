@@ -30,11 +30,27 @@ logging.basicConfig(
 # ── Pydantic model for validating LLM output ────────────────────────────────
 class LegalResponse(BaseModel):
     """Validates the structured JSON output from the LLM."""
-    summary: str = Field(default="No summary provided.", description="A brief, clear explanation of the legal answer.")
+    summary: str = Field(default="No summary provided.", description="A comprehensive legal explanation.")
     docs: list[str] = Field(default_factory=list, description="Relevant legal references")
-    lawyer: str = Field(default="General Lawyer", description="Type of lawyer to consult")
-    court: str = Field(default="Relevant Court", description="Court or authority")
+    lawyer: str = Field(default="N/A", description="Type of lawyer to consult, or N/A if not needed")
+    court: str = Field(default="N/A", description="Court or authority, or N/A if not needed")
     steps: list[str] = Field(default_factory=list, description="Step-by-step guidance")
+
+    @field_validator("lawyer", "court", mode="before")
+    @classmethod
+    def normalize_optional_fields(cls, v):
+        """Normalize empty, null, or placeholder values to 'N/A'."""
+        if v is None:
+            return "N/A"
+        if isinstance(v, str):
+            stripped = v.strip().lower()
+            na_variants = {
+                "n/a", "na", "none", "not applicable", "not required",
+                "not needed", "null", "", "-", "--",
+            }
+            if stripped in na_variants:
+                return "N/A"
+        return v
 
     @field_validator("steps", mode="before")
     @classmethod
@@ -80,7 +96,7 @@ class LegalResponse(BaseModel):
 
 
 # ── Default model name ──────────────────────────────────────────────────────
-DEFAULT_MODEL = "llama3"
+DEFAULT_MODEL = "llama3.1"
 
 
 def _extract_json(raw_text: str) -> dict[str, Any]:
@@ -195,6 +211,54 @@ def _extract_fields_regex(raw_text: str) -> dict[str, Any]:
     return result
 
 
+def _is_low_quality(result: dict[str, Any], user_query: str) -> str | None:
+    """Check if the LLM response is low quality and return a reason, or None if OK.
+
+    Detects:
+    - Summary that is too short (under 80 chars)
+    - Summary that just echoes/paraphrases the user's question
+    - Steps that are all vague filler
+    """
+    summary = result.get("summary", "")
+
+    # Check 1: Summary too short
+    if len(summary) < 80:
+        return f"summary_too_short ({len(summary)} chars)"
+
+    # Check 2: Summary echoes the query
+    # Normalize both for comparison
+    q_words = set(user_query.lower().split())
+    s_words = set(summary.lower().split())
+    if len(q_words) >= 4:
+        overlap = len(q_words & s_words) / len(q_words)
+        if overlap > 0.75 and len(summary) < 150:
+            return f"summary_echoes_query (overlap={overlap:.0%})"
+
+    # Check 3: Steps are all vague filler
+    vague_phrases = {
+        "check local laws", "document the incidents", "consult a lawyer",
+        "seek legal advice", "contact the authorities", "check the law",
+        "review the relevant", "gather evidence", "check local regulations",
+    }
+    steps = result.get("steps", [])
+    if steps:
+        vague_count = sum(
+            1 for step in steps
+            if any(vp in step.lower() for vp in vague_phrases) and len(step) < 40
+        )
+        if vague_count >= len(steps) * 0.6 and len(steps) >= 2:
+            return f"steps_too_vague ({vague_count}/{len(steps)} vague)"
+
+    return None
+
+
+def _extract_user_query(user_prompt: str) -> str:
+    """Extract the original user question from the user prompt."""
+    import re
+    match = re.search(r"USER QUESTION:\s*(.+?)(?:\n|$)", user_prompt)
+    return match.group(1).strip() if match else ""
+
+
 def generate_response(
     system_prompt: str,
     user_prompt: str,
@@ -202,13 +266,17 @@ def generate_response(
 ) -> dict[str, Any]:
     """Send a prompt to the local Ollama instance and return structured JSON.
 
+    Includes a quality gate: if the first response is lazy (too short, echoes
+    the query, or has only vague steps), it automatically retries once with
+    a corrective follow-up prompt.
+
     Args:
         system_prompt: The system-level instructions.
         user_prompt: The user query + retrieved documents.
         model: Ollama model name (default: 'llama3').
 
     Returns:
-        A validated dictionary with keys: docs, lawyer, court, steps.
+        A validated dictionary with keys: summary, docs, lawyer, court, steps.
 
     Raises:
         RuntimeError: If Ollama is not installed or not running.
@@ -219,54 +287,95 @@ def generate_response(
             "Run: pip install ollama"
         )
 
-    logger.info("🟢 Sending prompt to Ollama model '%s'…", model)
+    user_query = _extract_user_query(user_prompt)
+    max_attempts = 2
 
-    try:
-        response = ollama.chat(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            options={
-                "temperature": 0.1,      # Low temperature for factual accuracy
-                "num_predict": 4096,     # Increased for detailed Phase 6 responses
-            },
-        )
-    except Exception as exc:
-        raise RuntimeError(
-            f"Failed to connect to Ollama. Is it running? Error: {exc}"
-        ) from exc
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
 
-    raw_content = response["message"]["content"]
-    logger.info("🟢 Received response (%d chars). Parsing JSON…", len(raw_content))
+    for attempt in range(1, max_attempts + 1):
+        logger.info("🟢 Sending prompt to Ollama model '%s' (attempt %d)…", model, attempt)
 
-    # Parse and validate
-    try:
-        parsed = _extract_json(raw_content)
+        try:
+            response = ollama.chat(
+                model=model,
+                messages=messages,
+                options={
+                    "temperature": 0.2 if attempt == 1 else 0.4,
+                    "num_predict": 4096,
+                },
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to connect to Ollama. Is it running? Error: {exc}"
+            ) from exc
 
-        # If LLM used wrong keys, try to remap them to our expected schema
-        expected_keys = {"summary", "docs", "lawyer", "court", "steps"}
-        if not expected_keys.issubset(parsed.keys()):
-            logger.warning("⚠️  LLM used unexpected keys: %s. Attempting remap...", list(parsed.keys()))
-            remapped = _remap_keys(parsed)
-            validated = LegalResponse(**remapped)
-        else:
-            validated = LegalResponse(**parsed)
+        raw_content = response["message"]["content"]
+        logger.info("🟢 Received response (%d chars). Parsing JSON…", len(raw_content))
 
-        result = validated.model_dump()
-        logger.info("🟢 Response validated successfully.")
-        return result
-    except (ValueError, ValidationError) as exc:
-        logger.warning("⚠️  JSON validation failed: %s", exc)
-        logger.warning("⚠️  Returning raw text as fallback.")
-        return {
-            "summary": raw_content[:500],
-            "docs": [],
-            "lawyer": "Please consult a qualified lawyer.",
-            "court": "Relevant Court",
-            "steps": [raw_content],
-        }
+        # Parse and validate
+        try:
+            parsed = _extract_json(raw_content)
+
+            expected_keys = {"summary", "docs", "lawyer", "court", "steps"}
+            if not expected_keys.issubset(parsed.keys()):
+                logger.warning("⚠️  LLM used unexpected keys: %s. Attempting remap...", list(parsed.keys()))
+                remapped = _remap_keys(parsed)
+                validated = LegalResponse(**remapped)
+            else:
+                validated = LegalResponse(**parsed)
+
+            result = validated.model_dump()
+            logger.info("🟢 Response validated successfully.")
+
+            # Quality gate — only retry on first attempt
+            if attempt < max_attempts:
+                quality_issue = _is_low_quality(result, user_query)
+                if quality_issue:
+                    logger.warning("⚠️  Quality gate failed: %s. Retrying…", quality_issue)
+                    # Add the bad response and a corrective prompt to the conversation
+                    messages.append({"role": "assistant", "content": raw_content})
+                    messages.append({"role": "user", "content": (
+                        "Your response was too short or vague. Please try again with these fixes:\n"
+                        "1. The 'summary' MUST be at least 3-4 detailed sentences explaining the law, rights, and consequences.\n"
+                        "2. Do NOT repeat the user's question as the summary.\n"
+                        "3. Each step must be specific (WHERE to go, WHAT to file, WHICH documents).\n"
+                        "4. Provide a lawyer type and court if a dispute or procedure is involved.\n"
+                        "Respond with the corrected JSON now."
+                    )})
+                    continue  # retry
+
+            return result
+
+        except (ValueError, ValidationError) as exc:
+            logger.warning("⚠️  JSON validation failed: %s", exc)
+            if attempt < max_attempts:
+                messages.append({"role": "assistant", "content": raw_content})
+                messages.append({"role": "user", "content": (
+                    "Your response was not valid JSON. Please respond with ONLY a JSON object with these exact keys: "
+                    "summary, docs, lawyer, court, steps. No markdown, no extra text."
+                )})
+                continue
+
+            logger.warning("⚠️  Returning raw text as fallback.")
+            return {
+                "summary": raw_content[:500],
+                "docs": [],
+                "lawyer": "Please consult a qualified lawyer.",
+                "court": "Relevant Court",
+                "steps": [raw_content],
+            }
+
+    # Should never reach here, but just in case
+    return {
+        "summary": "An error occurred while generating the response.",
+        "docs": [],
+        "lawyer": "N/A",
+        "court": "N/A",
+        "steps": [],
+    }
 
 
 def _remap_keys(parsed: dict) -> dict:
@@ -278,7 +387,7 @@ def _remap_keys(parsed: dict) -> dict:
     remapped: dict[str, Any] = {}
 
     # Try to find a summary-like field
-    for key in ["summary", "answer", "response", "explanation", "detail", "details"]:
+    for key in ["summary", "answer", "response", "explanation", "detail", "details", "question"]:
         if key in parsed:
             val = parsed[key]
             if isinstance(val, str):
@@ -298,28 +407,28 @@ def _remap_keys(parsed: dict) -> dict:
 
     # Try to find docs
     if "docs" not in remapped:
-        for key in ["docs", "documents", "references", "laws", "sources"]:
+        for key in ["docs", "documents", "references", "laws", "sources", "source_files", "relevant_documents", "relevant_docs", "legal_references"]:
             if key in parsed and isinstance(parsed[key], list):
                 remapped["docs"] = parsed[key]
                 break
 
     # Try to find lawyer
     if "lawyer" not in remapped:
-        for key in ["lawyer", "lawyer_type", "advocate", "legal_expert"]:
+        for key in ["lawyer", "lawyer_type", "advocate", "legal_expert", "recommended_lawyer", "type_of_lawyer", "lawyer_recommendation"]:
             if key in parsed and isinstance(parsed[key], str):
                 remapped["lawyer"] = parsed[key]
                 break
 
     # Try to find court
     if "court" not in remapped:
-        for key in ["court", "forum", "jurisdiction", "authority"]:
+        for key in ["court", "forum", "jurisdiction", "authority", "recommended_court", "appropriate_court", "relevant_court"]:
             if key in parsed and isinstance(parsed[key], str):
                 remapped["court"] = parsed[key]
                 break
 
     # Try to find steps
     if "steps" not in remapped:
-        for key in ["steps", "procedure", "process", "guidance", "actions"]:
+        for key in ["steps", "procedure", "process", "guidance", "actions", "actionable_steps", "next_steps", "recommendations", "action_steps"]:
             if key in parsed and isinstance(parsed[key], list):
                 remapped["steps"] = parsed[key]
                 break

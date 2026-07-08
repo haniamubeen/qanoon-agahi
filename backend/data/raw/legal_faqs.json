@@ -1559,5 +1559,18 @@
     "required_documents": [],
     "lawyer_type": "Criminal Lawyer",
     "court": "Magistrate Court"
+  },
+  {
+    "id": "FAQ-085",
+    "question_en": "What is the punishment of blasphemy in Pakistan?",
+    "question_ur": "پاکستان میں توہین رسالت کی کیا سزا ہے؟",
+    "answer": "In Pakistan, blasphemy is a highly sensitive criminal offense. Under Section 295-C of the Pakistan Penal Code (PPC), the use of derogatory remarks, either spoken, written, or by visible representation, directly or indirectly defiling the sacred name of the Holy Prophet Muhammad (PBUH) is punishable by death and a fine. Additionally, Section 295-B states that defiling or desecrating a copy of the Holy Quran is punishable by imprisonment for life. Under Section 295-A, deliberate and malicious acts intended to outrage religious feelings by insulting any religion or religious beliefs can lead to imprisonment for up to ten years, or a fine, or both.",
+    "legal_domain": "criminal",
+    "related_laws": [
+      "Pakistan Penal Code 1860 (Sections 295-A, 295-B, 295-C)"
+    ],
+    "required_documents": [],
+    "lawyer_type": "Criminal Lawyer",
+    "court": "Sessions Court"
   }
 ]

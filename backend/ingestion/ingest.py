@@ -118,7 +118,7 @@ def ingest_pdfs(cfg: ModuleType) -> list[dict[str, Any]]:
 # =========================================================================
 
 def ingest_faqs(cfg: ModuleType) -> list[dict[str, Any]]:
-    """Load ``legal_faqs.json`` and convert each FAQ into a searchable chunk.
+    """Load all JSON FAQ files in ``config.RAW_DATA_DIR`` and convert each FAQ into a searchable chunk.
 
     Each FAQ chunk combines ``question_en``, ``question_ur``, and
     ``answer`` so that both English and Urdu queries can match.
@@ -130,60 +130,66 @@ def ingest_faqs(cfg: ModuleType) -> list[dict[str, Any]]:
         List of chunk dicts ready for ChromaDB insertion.
     """
     raw_dir = Path(cfg.RAW_DATA_DIR)
-    faq_path = raw_dir / "legal_faqs.json"
+    faq_files = sorted(raw_dir.glob("*.json"))
 
-    if not faq_path.exists():
+    if not faq_files:
         console.print(
-            "[warn]⚠  legal_faqs.json not found in[/] " + str(raw_dir)
+            "[warn]⚠  No JSON FAQ files found in[/] " + str(raw_dir)
         )
         return []
 
-    try:
-        with open(faq_path, "r", encoding="utf-8") as fh:
-            faqs: list[dict[str, Any]] = json.load(fh)
-    except (json.JSONDecodeError, OSError) as exc:
-        console.print(f"[err]✗  Failed to read FAQs: {exc}[/]")
-        return []
+    all_chunks: list[dict[str, Any]] = []
 
-    console.print(f"[brand]❓  Processing {len(faqs)} FAQ(s)[/]")
-
-    chunks: list[dict[str, Any]] = []
-
-    for faq in faqs:
+    for faq_path in faq_files:
         try:
-            faq_id: str = faq.get("id", "unknown")
+            with open(faq_path, "r", encoding="utf-8") as fh:
+                faqs: list[dict[str, Any]] = json.load(fh)
+        except (json.JSONDecodeError, OSError) as exc:
+            console.print(f"[err]✗  Failed to read {faq_path.name}: {exc}[/]")
+            continue
 
-            # Build a combined text block for embedding
-            parts = [
-                f"Question (English): {faq.get('question_en', '')}",
-                f"Question (Urdu): {faq.get('question_ur', '')}",
-                f"Answer: {faq.get('answer', '')}",
-            ]
-            text = "\n".join(parts)
-            text = clean_text(text)
+        console.print(f"[brand]❓  Processing {len(faqs)} FAQ(s) from[/] {faq_path.name}")
 
-            related_laws = ", ".join(faq.get("related_laws", []))
+        chunks: list[dict[str, Any]] = []
 
-            chunks.append(
-                {
-                    "id": f"faq__{faq_id}",
-                    "text": text,
-                    "metadata": {
-                        "source": "legal_faqs",
-                        "faq_id": faq_id,
-                        "legal_domain": faq.get("legal_domain", ""),
-                        "related_laws": related_laws,
-                        "lawyer_type": faq.get("lawyer_type", ""),
-                        "court": faq.get("court", ""),
-                        "type": "faq",
-                    },
-                }
-            )
-        except Exception as exc:
-            console.print(f"  [err]✗  FAQ '{faq.get('id', '?')}': {exc}[/]")
+        for faq in faqs:
+            try:
+                faq_id: str = faq.get("id", "unknown")
 
-    console.print(f"  [success]✓  {len(chunks)} FAQ chunks created[/]")
-    return chunks
+                # Build a combined text block for embedding
+                parts = [
+                    f"Question (English): {faq.get('question_en', '')}",
+                    f"Question (Urdu): {faq.get('question_ur', '')}",
+                    f"Answer: {faq.get('answer', '')}",
+                ]
+                text = "\n".join(parts)
+                text = clean_text(text)
+
+                related_laws = ", ".join(faq.get("related_laws", []))
+
+                chunks.append(
+                    {
+                        "id": f"faq__{faq_id}",
+                        "text": text,
+                        "metadata": {
+                            "source": faq_path.stem,
+                            "faq_id": faq_id,
+                            "legal_domain": faq.get("legal_domain", ""),
+                            "related_laws": related_laws,
+                            "lawyer_type": faq.get("lawyer_type", ""),
+                            "court": faq.get("court", ""),
+                            "type": "faq",
+                        },
+                    }
+                )
+            except Exception as exc:
+                console.print(f"  [err]✗  FAQ '{faq.get('id', '?')}': {exc}[/]")
+
+        console.print(f"  [success]✓  {len(chunks)} FAQ chunks created[/]")
+        all_chunks.extend(chunks)
+
+    console.print(f"  [success]✓  Total: {len(all_chunks)} FAQ chunks from {len(faq_files)} file(s)[/]")
+    return all_chunks
 
 
 # =========================================================================

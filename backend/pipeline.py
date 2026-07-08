@@ -86,7 +86,7 @@ def run_rag_pipeline(query: str, top_k: int = 5) -> dict:
     console.print(f"  [dim]Search engine unloaded. RAM freed for LLM.[/dim]")
 
     # Step 4: Generate response from local LLM
-    console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from Llama-3…")
+    console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from Llama-3.1…")
     response = generate_response(system_prompt, user_prompt)
 
     return response
@@ -120,6 +120,12 @@ def main() -> None:
     console.print(f"\n[bold {PISTACHIO}]📋 Structured Legal Response:[/]")
     console.print()
 
+    # Summary
+    if response.get("summary"):
+        console.print(f"  [bold {PISTACHIO}]📝 Summary:[/]")
+        console.print(f"    {response['summary']}")
+        console.print()
+
     # Docs
     if response.get("docs"):
         console.print(f"  [bold {PISTACHIO}]📄 Relevant Laws & Documents:[/]")
@@ -129,10 +135,14 @@ def main() -> None:
     console.print()
     
     # Lawyer
-    console.print(f"  [bold {PISTACHIO}]👨‍⚖️ Recommended Lawyer:[/] {response.get('lawyer', 'N/A')}")
+    lawyer = response.get('lawyer', 'N/A')
+    if lawyer and lawyer != 'N/A':
+        console.print(f"  [bold {PISTACHIO}]👨‍⚖️ Recommended Lawyer:[/] {lawyer}")
     
     # Court
-    console.print(f"  [bold {PISTACHIO}]🏛️  Relevant Court:[/] {response.get('court', 'N/A')}")
+    court = response.get('court', 'N/A')
+    if court and court != 'N/A':
+        console.print(f"  [bold {PISTACHIO}]🏛️  Relevant Court:[/] {court}")
     
     console.print()
     

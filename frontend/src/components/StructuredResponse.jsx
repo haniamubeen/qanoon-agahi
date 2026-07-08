@@ -25,8 +25,10 @@ export default function StructuredResponse({ data }) {
   const steps = data.steps || [];
 
   // Check if this is a rejected/non-legal query
-  const isRejection = lawyerType === 'N/A' || court === 'N/A';
+  const isRejection = documents.length === 0 && (lawyerType === 'N/A' || lawyerType === 'None');
   const hasDocs = documents.length > 0 && documents[0] !== '';
+  const showLawyer = lawyerType && lawyerType !== 'N/A' && lawyerType !== 'None';
+  const showCourt = court && court !== 'N/A' && court !== 'None';
 
   return (
     <div className="animate-slide-up w-full flex flex-col gap-4">
@@ -47,7 +49,7 @@ export default function StructuredResponse({ data }) {
       </div>
 
       {/* Only show documents + lawyer/court grid for valid legal queries */}
-      {!isRejection && (
+      {!isRejection && (hasDocs || showLawyer || showCourt) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
           {/* Documents */}
@@ -67,37 +69,43 @@ export default function StructuredResponse({ data }) {
           )}
 
           {/* Lawyer + Court stacked */}
-          <div className="flex flex-col gap-4">
-            {/* Lawyer */}
-            <div className="flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3">
-              <div>
-                <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-accent-600 dark:text-accent-400 mb-1">
-                  Type of Lawyer
-                </span>
-                <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
-                  {lawyerType}
-                </span>
-              </div>
-              <div className="bg-accent-100 dark:bg-accent-900/60 p-3 rounded-xl flex-shrink-0">
-                <Scale size={22} className="text-accent-700 dark:text-accent-400" />
-              </div>
-            </div>
+          {(showLawyer || showCourt) && (
+            <div className="flex flex-col gap-4">
+              {/* Lawyer */}
+              {showLawyer && (
+                <div className="flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-accent-600 dark:text-accent-400 mb-1">
+                      Type of Lawyer
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                      {lawyerType}
+                    </span>
+                  </div>
+                  <div className="bg-accent-100 dark:bg-accent-900/60 p-3 rounded-xl flex-shrink-0">
+                    <Scale size={22} className="text-accent-700 dark:text-accent-400" />
+                  </div>
+                </div>
+              )}
 
-            {/* Court */}
-            <div className="flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3">
-              <div>
-                <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-amber-700 dark:text-amber-400 mb-1">
-                  Appropriate Court
-                </span>
-                <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
-                  {court}
-                </span>
-              </div>
-              <div className="bg-amber-100 dark:bg-amber-900/40 p-3 rounded-xl flex-shrink-0">
-                <MapPin size={22} className="text-amber-700 dark:text-amber-400" />
-              </div>
+              {/* Court */}
+              {showCourt && (
+                <div className="flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-amber-700 dark:text-amber-400 mb-1">
+                      Appropriate Court
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                      {court}
+                    </span>
+                  </div>
+                  <div className="bg-amber-100 dark:bg-amber-900/40 p-3 rounded-xl flex-shrink-0">
+                    <MapPin size={22} className="text-amber-700 dark:text-amber-400" />
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       )}
 

@@ -1,0 +1,99 @@
+[
+  {
+    "id": "FAQ-STUDENT-001",
+    "question_en": "What are the legal rights of students in Pakistan?",
+    "question_ur": "پاکستان میں طلباء کے قانونی حقوق کیا ہیں؟",
+    "answer": "Students in Pakistan have several fundamental legal rights guaranteed by the Constitution of Pakistan 1973 and various education laws. (1) RIGHT TO EDUCATION: Article 25-A of the Constitution guarantees free and compulsory education for all children aged 5-16 years. The state is constitutionally obligated to provide this. (2) RIGHT TO DIGNITY: Article 14 protects the inviolability of dignity of every person, including students. Corporal punishment, humiliation, and degrading treatment by teachers or administration is prohibited under provincial laws (e.g., Punjab Prohibition of Corporal Punishment Act 2019). (3) NON-DISCRIMINATION: Article 25 guarantees equality before law. No educational institution funded by the government can discriminate on the basis of gender, religion, or ethnicity. (4) RIGHT TO FAIR EXAMINATION: Students have the right to fair, transparent examination processes. Boards and universities must follow their own rules and cannot arbitrarily fail or expel students without due process. (5) PROTECTION FROM HARASSMENT: The Protection Against Harassment of Women at the Workplace Act 2010 (extended to educational institutions) protects students from sexual harassment. Universities are required to have harassment committees. (6) RIGHT TO APPEAL: Students have the right to challenge academic decisions, disciplinary actions, and expulsions through internal grievance mechanisms and, if necessary, through courts (Writ Petition in High Court).",
+    "legal_domain": "education",
+    "related_laws": [
+      "Constitution of Pakistan 1973 - Article 25-A",
+      "Constitution of Pakistan 1973 - Article 14",
+      "Constitution of Pakistan 1973 - Article 25",
+      "Punjab Prohibition of Corporal Punishment Act 2019",
+      "Protection Against Harassment of Women at the Workplace Act 2010",
+      "Right to Free and Compulsory Education Act 2012"
+    ],
+    "required_documents": [],
+    "lawyer_type": "N/A",
+    "court": "N/A"
+  },
+  {
+    "id": "FAQ-STUDENT-002",
+    "question_en": "Can a school expel a student without notice in Pakistan?",
+    "question_ur": "کیا پاکستان میں اسکول بغیر نوٹس کے کسی طالب علم کو نکال سکتا ہے؟",
+    "answer": "No, a school or university cannot arbitrarily expel a student without following due process. Under the principles of natural justice (audi alteram partem — hear the other side), every student is entitled to: (1) Written notice of the alleged misconduct or reason for expulsion. (2) A reasonable opportunity to present their defense. (3) A fair hearing before a disciplinary committee. (4) A written order of expulsion with clear reasons. If these procedures are not followed, the expulsion can be challenged through a Writ Petition in the High Court under Article 199 of the Constitution of Pakistan 1973. Courts have repeatedly struck down arbitrary expulsions where due process was not followed. Additionally, for government-funded schools, Article 25-A guarantees the right to education for children aged 5-16, meaning expulsion of children in this age group requires serious grounds and proper procedure.",
+    "legal_domain": "education",
+    "related_laws": [
+      "Constitution of Pakistan 1973 - Article 199",
+      "Constitution of Pakistan 1973 - Article 25-A",
+      "Principles of Natural Justice"
+    ],
+    "required_documents": [
+      "Expulsion notice (if received)",
+      "School admission records",
+      "Any correspondence with school administration"
+    ],
+    "lawyer_type": "Civil / Constitutional Lawyer",
+    "court": "High Court (Writ Jurisdiction)"
+  },
+  {
+    "id": "FAQ-STUDENT-003",
+    "question_en": "Is corporal punishment in schools legal in Pakistan?",
+    "question_ur": "کیا پاکستان میں اسکولوں میں جسمانی سزا قانونی ہے؟",
+    "answer": "Corporal punishment in schools is ILLEGAL in several provinces of Pakistan. Punjab has enacted the Punjab Prohibition of Corporal Punishment Act 2019 which explicitly bans all forms of physical punishment in educational institutions. Sindh passed the Sindh Prohibition of Corporal Punishment Act 2016. Islamabad Capital Territory also prohibits it under the ICT Prohibition of Corporal Punishment Act 2021. Under these laws: (1) Teachers, administrators, or any staff member who inflicts corporal punishment can face fines and imprisonment. (2) Schools must adopt positive disciplinary methods. (3) Victims can file complaints with the school administration, education department, or police. Additionally, under the Pakistan Penal Code (PPC), causing hurt (Section 332) or criminal force (Section 352) applies to teachers who physically harm students. Parents or guardians can file an FIR at the police station if a child is physically harmed by a teacher.",
+    "legal_domain": "education",
+    "related_laws": [
+      "Punjab Prohibition of Corporal Punishment Act 2019",
+      "Sindh Prohibition of Corporal Punishment Act 2016",
+      "ICT Prohibition of Corporal Punishment Act 2021",
+      "Pakistan Penal Code 1860 - Section 332, 352"
+    ],
+    "required_documents": [
+      "Medical report of injury (if applicable)",
+      "School identification",
+      "CNIC of parent/guardian"
+    ],
+    "lawyer_type": "Criminal Lawyer",
+    "court": "Sessions Court / Judicial Magistrate"
+  },
+  {
+    "id": "FAQ-STUDENT-004",
+    "question_en": "Can a private school charge excessive fees in Pakistan?",
+    "question_ur": "کیا پاکستان میں نجی اسکول ضرورت سے زیادہ فیسیں وصول کر سکتے ہیں؟",
+    "answer": "Several provinces in Pakistan have enacted laws to regulate private school fees. (1) PUNJAB: The Punjab Private Educational Institutions (Promotion and Regulation) Ordinance 1984 (amended 2017) and subsequent amendments cap annual fee increases at 5% and require government approval for fee structures. The Private Educational Institutions Regulatory Authority (PEIRA) or provincial equivalent monitors compliance. (2) SINDH: The Sindh Private Educational Institutions (Regulation and Control) Ordinance 2001 regulates fees. (3) FEDERAL/ICT: The Private Educational Institutions Regulatory Authority (PEIRA) regulates schools in Islamabad. Schools cannot increase fees beyond the approved percentage without government permission. Parents can file complaints with the relevant regulatory authority if schools charge excessive fees, impose unauthorized charges, or increase fees beyond the allowed limit. Courts have also entertained cases where fee increases were found to be exorbitant.",
+    "legal_domain": "education",
+    "related_laws": [
+      "Punjab Private Educational Institutions (Promotion and Regulation) Ordinance 1984",
+      "Sindh Private Educational Institutions (Regulation and Control) Ordinance 2001",
+      "PEIRA Ordinance 2006"
+    ],
+    "required_documents": [
+      "Fee receipts",
+      "School prospectus / fee schedule",
+      "Admission letter"
+    ],
+    "lawyer_type": "N/A",
+    "court": "N/A"
+  },
+  {
+    "id": "FAQ-STUDENT-005",
+    "question_en": "What can a student do if they face harassment at university in Pakistan?",
+    "question_ur": "اگر پاکستان میں کسی طالب علم کو یونیورسٹی میں ہراسانی کا سامنا ہو تو وہ کیا کرے؟",
+    "answer": "Students facing harassment at a university in Pakistan are protected by law and have several remedies: (1) INTERNAL COMPLAINT: Every university is legally required to have an Anti-Harassment Committee under the Protection Against Harassment of Women at the Workplace Act 2010 (which has been extended to cover educational institutions by the Federal Ombudsman and HEC directives). File a written complaint with this committee. (2) HEC COMPLAINT: If the university does not act, students can file a complaint with the Higher Education Commission (HEC) which has an anti-harassment cell. (3) FEDERAL OMBUDSMAN: A complaint can be filed with the Federal Ombudsman for Protection Against Harassment at the Workplace, who has jurisdiction over universities. (4) FIR: If the harassment constitutes a criminal offense (e.g., stalking, assault, threats), the student can file an FIR at the local police station under relevant sections of the PPC (Section 509 for insulting modesty, Section 354 for assault on a woman). (5) CYBER HARASSMENT: If harassment is online, it falls under the Prevention of Electronic Crimes Act (PECA) 2016, and can be reported to FIA Cyber Crime Wing.",
+    "legal_domain": "education",
+    "related_laws": [
+      "Protection Against Harassment of Women at the Workplace Act 2010",
+      "Prevention of Electronic Crimes Act (PECA) 2016",
+      "Pakistan Penal Code 1860 - Section 509, 354",
+      "HEC Anti-Harassment Policy Guidelines"
+    ],
+    "required_documents": [
+      "Written complaint",
+      "Evidence (screenshots, messages, witnesses)",
+      "University ID card",
+      "CNIC"
+    ],
+    "lawyer_type": "Criminal Lawyer",
+    "court": "Federal Ombudsman / Sessions Court"
+  }
+]
