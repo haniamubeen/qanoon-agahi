@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
+import { ProtectedRoute, AdminRoute } from './components/ProtectedRoute';
 import LandingPage from './pages/LandingPage';
 import DemoPage from './pages/DemoPage';
 import AboutPage from './pages/AboutPage';
@@ -28,15 +29,20 @@ function App() {
       <Navbar />
       <main className="flex-grow flex flex-col">
         <Routes>
+          {/* Public routes */}
           <Route path="/" element={<LandingPage />} />
-          <Route path="/demo" element={<DemoPage />} />
           <Route path="/about-us" element={<AboutPage />} />
           <Route path="/team" element={<TeamPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/admin-login" element={<AdminLoginPage />} />
-          <Route path="/admin-dashboard" element={<AdminDashboard />} />
-          <Route path="/complete-profile" element={<CompleteProfilePage />} />
+
+          {/* Protected routes (require login) */}
+          <Route path="/demo" element={<ProtectedRoute><DemoPage /></ProtectedRoute>} />
+          <Route path="/complete-profile" element={<ProtectedRoute><CompleteProfilePage /></ProtectedRoute>} />
+
+          {/* Admin routes (require admin role) */}
+          <Route path="/admin-dashboard" element={<AdminRoute><AdminDashboard /></AdminRoute>} />
         </Routes>
       </main>
       {!hideFooter && <Footer />}

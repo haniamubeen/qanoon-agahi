@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Scale, MapPin, Calendar, Phone, User, Briefcase, CheckCircle2, ChevronRight } from 'lucide-react';
+import { Scale, MapPin, Calendar, Phone, User, Briefcase, CheckCircle2, ChevronRight, Loader2 } from 'lucide-react';
+import { apiUpdateProfile } from '../api';
+import { useAuth } from '../context/AuthContext';
 
 const cities = [
   "Lahore", "Karachi", "Islamabad", "Rawalpindi", "Faisalabad",
@@ -15,7 +17,9 @@ const professions = [
 
 export default function CompleteProfilePage() {
   const navigate = useNavigate();
+  const { refreshUser } = useAuth();
   const [currentStep, setCurrentStep] = useState(1);
+  const [isSaving, setIsSaving] = useState(false);
   const [form, setForm] = useState({
     firstName: '', lastName: '', phone: '',
     city: '', age: '', gender: '',
@@ -68,9 +72,29 @@ export default function CompleteProfilePage() {
 
   const handleBack = () => setCurrentStep(prev => Math.max(prev - 1, 1));
 
-  const handleSubmit = () => {
-    // Mock submission
-    navigate('/demo');
+  const handleSubmit = async () => {
+    setIsSaving(true);
+    try {
+      const profileData = {
+        city: form.city,
+        age: form.age,
+        gender: form.gender,
+        profession: form.profession,
+        legalInterests: form.legalInterests,
+        phone: form.phone,
+      };
+      await apiUpdateProfile({
+        full_name: `${form.firstName} ${form.lastName}`.trim(),
+        profile_data: profileData,
+      });
+      await refreshUser();
+      navigate('/demo');
+    } catch (err) {
+      console.error('Profile save failed:', err);
+      navigate('/demo');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const steps = [

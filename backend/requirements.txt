@@ -35,3 +35,14 @@ uvicorn>=0.30.0
 # Voice Transcription (Phase 5)
 openai-whisper>=20231117
 python-multipart>=0.0.9
+
+# Database & ORM (Phase 5 – Auth & Persistence)
+sqlalchemy>=2.0.0
+aiosqlite>=0.20.0
+
+# Authentication (Phase 5 – JWT + Password Hashing)
+passlib[bcrypt]>=1.7.4
+python-jose[cryptography]>=3.3.0
+
+# Text-to-Speech (Phase 10 – Microsoft Neural TTS)
+edge-tts>=7.0.0

@@ -1,9 +1,10 @@
-import React from 'react';
-import { FileText, Scale, MapPin, ListChecks, Bot, ExternalLink } from 'lucide-react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { FileText, Scale, MapPin, ListChecks, Bot, Volume2, VolumeX, ChevronDown, Settings2, Loader2 } from 'lucide-react';
+import { apiTTSSpeak, apiTTSVoices } from '../api';
 
-function Section({ icon: Icon, iconColor, title, children }) {
+function Section({ icon: Icon, iconColor, title, children, isRTL }) {
   return (
-    <div className="bg-brand-50 dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-2xl p-5 flex flex-col gap-4 shadow-sm">
+    <div className={`bg-brand-50 dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-2xl p-5 flex flex-col gap-4 shadow-sm ${isRTL ? 'text-right' : ''}`} dir={isRTL ? 'rtl' : 'ltr'}>
       <h3 className="font-bold flex items-center gap-2 text-slate-800 dark:text-slate-100 text-[0.95rem] uppercase tracking-wide">
         <Icon size={17} className={iconColor} />
         {title}
@@ -13,37 +14,395 @@ function Section({ icon: Icon, iconColor, title, children }) {
   );
 }
 
+
+// ── TTS Hook (Backend edge-tts) ─────────────────────────────────────────────
+function useSpeech() {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const audioRef = useRef(null);
+  const blobUrlRef = useRef(null);
+
+  const [voices, setVoices] = useState([]);
+  const [selectedVoice, setSelectedVoice] = useState(() => {
+    return localStorage.getItem('qa_tts_voice') || '';
+  });
+  const [rate, setRate] = useState(() => {
+    return localStorage.getItem('qa_tts_rate') || '+0%';
+  });
+
+  // Load available voices from backend
+  useEffect(() => {
+    apiTTSVoices()
+      .then(data => setVoices(data.voices || []))
+      .catch(() => {}); // Silently fail if backend not available
+  }, []);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+      }
+    };
+  }, []);
+
+  const selectVoice = useCallback((voiceName) => {
+    setSelectedVoice(voiceName);
+    localStorage.setItem('qa_tts_voice', voiceName);
+  }, []);
+
+  const changeRate = useCallback((newRate) => {
+    setRate(newRate);
+    localStorage.setItem('qa_tts_rate', newRate);
+  }, []);
+
+  const speak = useCallback(async (text, language) => {
+    // Stop any current playback
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+
+    setIsLoading(true);
+
+    try {
+      console.log('[TTS] Requesting audio...', { language, voice: selectedVoice || 'auto', rate });
+      const blob = await apiTTSSpeak(text, language, selectedVoice || null, rate);
+      console.log('[TTS] Received audio blob:', blob.size, 'bytes, type:', blob.type);
+
+      if (blob.size === 0) {
+        throw new Error('Received empty audio from server');
+      }
+
+      const url = URL.createObjectURL(blob);
+      blobUrlRef.current = url;
+
+      const audio = new Audio(url);
+      audioRef.current = audio;
+
+      // Set up event handlers BEFORE calling play
+      audio.onended = () => { setIsPlaying(false); };
+      audio.onerror = (e) => {
+        console.error('[TTS] Audio playback error:', e);
+        setIsPlaying(false);
+        setIsLoading(false);
+      };
+
+      // play() returns a promise
+      await audio.play();
+      setIsPlaying(true);
+      setIsLoading(false);
+      console.log('[TTS] Playback started');
+    } catch (err) {
+      console.error('[TTS] Error:', err);
+      setIsLoading(false);
+      setIsPlaying(false);
+      throw err; // Re-throw so handleListen can catch it
+    }
+  }, [selectedVoice, rate]);
+
+  const stop = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    setIsPlaying(false);
+    setIsLoading(false);
+  }, []);
+
+  return { isPlaying, isLoading, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate };
+}
+
+
+// ── Voice Settings Panel ────────────────────────────────────────────────────
+function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRate, onClose }) {
+  // Group voices by language
+  const groupedVoices = {};
+  voices.forEach(v => {
+    const langKey = v.language.split('-')[0];
+    const langLabel =
+      langKey === 'en' ? '🇬🇧 English' :
+      langKey === 'ur' ? '🇵🇰 Urdu' :
+      langKey === 'hi' ? '🇮🇳 Hindi' :
+      langKey === 'ar' ? '🇸🇦 Arabic' :
+      v.language;
+    if (!groupedVoices[langLabel]) groupedVoices[langLabel] = [];
+    groupedVoices[langLabel].push(v);
+  });
+
+  // Priority order: Urdu first, Hindi second, English third
+  const priorityOrder = ['🇵🇰 Urdu', '🇮🇳 Hindi', '🇬🇧 English'];
+  const sortedKeys = Object.keys(groupedVoices).sort((a, b) => {
+    const ai = priorityOrder.indexOf(a);
+    const bi = priorityOrder.indexOf(b);
+    if (ai !== -1 && bi !== -1) return ai - bi;
+    if (ai !== -1) return -1;
+    if (bi !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  // Convert rate string to slider value
+  const ratePercent = parseInt(rate.replace('%', '').replace('+', ''), 10);
+  const rateValues = [
+    { label: 'Very Slow', value: '-30%' },
+    { label: 'Slow', value: '-15%' },
+    { label: 'Normal', value: '+0%' },
+    { label: 'Fast', value: '+15%' },
+    { label: 'Very Fast', value: '+30%' },
+  ];
+
+  return (
+    <div className="absolute right-0 top-full mt-2 z-50 w-80 bg-white dark:bg-dark-surface border border-slate-200 dark:border-dark-border rounded-2xl shadow-xl overflow-hidden animate-fade-in">
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-slate-100 dark:border-dark-border bg-slate-50 dark:bg-dark-card">
+        <h4 className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+          <Settings2 size={14} />
+          Voice Settings
+        </h4>
+        <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
+          Powered by Microsoft Neural TTS · Urdu + English
+        </p>
+      </div>
+
+      {/* Speed control */}
+      <div className="px-4 py-3 border-b border-slate-100 dark:border-dark-border">
+        <label className="text-[11px] font-bold text-slate-500 dark:text-dark-muted uppercase tracking-wider block mb-2">
+          Speed
+        </label>
+        <div className="flex flex-wrap gap-1.5">
+          {rateValues.map(rv => (
+            <button
+              key={rv.value}
+              onClick={() => onChangeRate(rv.value)}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-all ${
+                rate === rv.value
+                  ? 'bg-accent-100 dark:bg-accent-900/40 text-accent-700 dark:text-accent-300 ring-1 ring-accent-300 dark:ring-accent-700'
+                  : 'bg-slate-100 dark:bg-dark-card text-slate-500 dark:text-dark-muted hover:bg-slate-200 dark:hover:bg-dark-border'
+              }`}
+            >
+              {rv.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Voice list */}
+      <div className="max-h-52 overflow-y-auto">
+        {/* Auto option */}
+        <button
+          onClick={() => { onSelectVoice(''); onClose(); }}
+          className={`w-full text-left px-4 py-2.5 text-sm transition-colors flex items-center gap-2 ${
+            !selectedVoice
+              ? 'bg-accent-50 dark:bg-accent-900/20 text-accent-700 dark:text-accent-300 font-semibold'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-dark-card'
+          }`}
+        >
+          <span className="text-base">✨</span>
+          Auto (Urdu for اردو, English otherwise)
+        </button>
+
+        {sortedKeys.map(langLabel => (
+          <div key={langLabel}>
+            <p className="px-4 pt-3 pb-1 text-[10px] font-bold text-slate-400 dark:text-dark-muted uppercase tracking-widest bg-slate-50/50 dark:bg-dark-bg/50">
+              {langLabel}
+            </p>
+            {groupedVoices[langLabel].map(voice => (
+              <button
+                key={voice.name}
+                onClick={() => { onSelectVoice(voice.name); onClose(); }}
+                className={`w-full text-left px-4 py-2 text-sm transition-colors ${
+                  selectedVoice === voice.name
+                    ? 'bg-accent-50 dark:bg-accent-900/20 text-accent-700 dark:text-accent-300 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-dark-card'
+                }`}
+              >
+                <span className="block truncate">{voice.display_name || voice.name}</span>
+                <span className="text-[10px] text-slate-400 dark:text-dark-muted">
+                  {voice.language} · {voice.gender}
+                </span>
+              </button>
+            ))}
+          </div>
+        ))}
+
+        {voices.length === 0 && (
+          <p className="px-4 py-4 text-xs text-slate-400 dark:text-dark-muted text-center">
+            Loading voices from server...
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
 export default function StructuredResponse({ data }) {
   if (!data) return null;
 
-  // Use the clean summary directly generated by the LLM
   const summary = data.summary || 'No summary provided by the AI.';
-
   const documents = data.docs || [];
   const lawyerType = data.lawyer || 'General Lawyer';
   const court = data.court || 'District Court';
   const steps = data.steps || [];
+  const language = data.language || 'english';
 
-  // Check if this is a rejected/non-legal query
+  const isRTL = language === 'urdu_script';
+  const isRomanUrdu = language === 'roman_urdu';
+
   const isRejection = documents.length === 0 && (lawyerType === 'N/A' || lawyerType === 'None');
   const hasDocs = documents.length > 0 && documents[0] !== '';
   const showLawyer = lawyerType && lawyerType !== 'N/A' && lawyerType !== 'None';
   const showCourt = court && court !== 'N/A' && court !== 'None';
 
+  // TTS
+  const { isPlaying, isLoading, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate } = useSpeech();
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const settingsRef = useRef(null);
+
+  // Close settings when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target)) {
+        setShowVoiceSettings(false);
+      }
+    };
+    if (showVoiceSettings) {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => document.removeEventListener('mousedown', handleClickOutside);
+    }
+  }, [showVoiceSettings]);
+
+  const [ttsError, setTtsError] = useState(null);
+
+  const handleListen = async () => {
+    if (isPlaying || isLoading) {
+      stop();
+      return;
+    }
+
+    setTtsError(null);
+
+    // Build full readable text
+    let fullText = summary;
+    if (showLawyer) fullText += `. Recommended lawyer type: ${lawyerType}.`;
+    if (showCourt) fullText += ` Appropriate court: ${court}.`;
+    if (steps.length > 0) {
+      fullText += ' Next steps: ';
+      steps.forEach((step, i) => {
+        fullText += `Step ${i + 1}: ${step}. `;
+      });
+    }
+
+    try {
+      await speak(fullText, language);
+    } catch (err) {
+      setTtsError('Could not play audio. Please check your connection and try again.');
+      setTimeout(() => setTtsError(null), 5000);
+    }
+  };
+
+  // Get current voice label for display
+  const currentVoiceLabel = selectedVoice
+    ? (selectedVoice.split('-').pop() || selectedVoice).replace('Neural', '')
+    : 'Auto';
+
   return (
     <div className="animate-slide-up w-full flex flex-col gap-4">
 
-      {/* AI badge */}
+      {/* AI badge + Listen button + Voice settings */}
       <div className="flex items-center gap-2 text-xs text-slate-400 dark:text-dark-muted font-medium">
         <div className="w-7 h-7 rounded-full bg-accent-100 dark:bg-accent-900/50 flex items-center justify-center flex-shrink-0">
           <Bot size={14} className="text-accent-700 dark:text-accent-400" />
         </div>
         <span>AI Legal · based on Pakistani law corpus</span>
+
+        {/* Language badge */}
+        {isRomanUrdu && (
+          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+            Roman Urdu
+          </span>
+        )}
+        {isRTL && (
+          <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 text-[10px] font-bold uppercase tracking-wider">
+            اردو
+          </span>
+        )}
+
+        {/* TTS Controls */}
+        <div className="ml-auto flex items-center gap-1.5 relative" ref={settingsRef}>
+          {/* Listen / Stop button */}
+          <button
+            onClick={handleListen}
+            disabled={isLoading}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all duration-200
+              ${isPlaying
+                ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 ring-1 ring-red-200 dark:ring-red-800/50'
+                : isLoading
+                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 ring-1 ring-amber-200 dark:ring-amber-800/50 cursor-wait'
+                  : 'bg-accent-50 dark:bg-accent-900/20 text-accent-700 dark:text-accent-400 hover:bg-accent-100 dark:hover:bg-accent-900/40 ring-1 ring-accent-200 dark:ring-accent-800/50'
+              }
+              hover:shadow-sm active:scale-95`}
+            title={isPlaying ? 'Stop' : isLoading ? 'Generating audio...' : 'Listen to response'}
+          >
+            {isPlaying ? (
+              <>
+                <VolumeX size={13} />
+                <span>Stop</span>
+              </>
+            ) : isLoading ? (
+              <>
+                <Loader2 size={13} className="animate-spin" />
+                <span>Loading…</span>
+              </>
+            ) : (
+              <>
+                <Volume2 size={13} />
+                <span>Listen</span>
+              </>
+            )}
+          </button>
+
+          {/* Voice Settings toggle */}
+          <button
+            onClick={() => setShowVoiceSettings(!showVoiceSettings)}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-full text-[10px] font-medium transition-all duration-200
+              ${showVoiceSettings
+                ? 'bg-accent-100 dark:bg-accent-900/40 text-accent-700 dark:text-accent-300 ring-1 ring-accent-300 dark:ring-accent-700'
+                : 'bg-slate-100 dark:bg-dark-card text-slate-500 dark:text-dark-muted hover:bg-slate-200 dark:hover:bg-dark-border ring-1 ring-slate-200 dark:ring-dark-border'
+              }
+              hover:shadow-sm active:scale-95`}
+            title="Voice settings"
+          >
+            <Settings2 size={11} />
+            <span className="hidden sm:inline max-w-[60px] truncate">{currentVoiceLabel}</span>
+            <ChevronDown size={10} className={`transition-transform ${showVoiceSettings ? 'rotate-180' : ''}`} />
+          </button>
+
+          {/* Voice Settings Panel */}
+          {showVoiceSettings && (
+            <VoiceSettings
+              voices={voices}
+              selectedVoice={selectedVoice}
+              onSelectVoice={selectVoice}
+              rate={rate}
+              onChangeRate={changeRate}
+              onClose={() => setShowVoiceSettings(false)}
+            />
+          )}
+        </div>
       </div>
 
       {/* Summary card */}
-      <div className="bg-brand-50 dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-2xl p-5 shadow-sm">
-        <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[0.95rem]">
+      <div className={`bg-brand-50 dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-2xl p-5 shadow-sm ${isRTL ? 'text-right' : ''}`} dir={isRTL ? 'rtl' : 'ltr'}>
+        <p className={`text-slate-700 dark:text-slate-300 leading-relaxed text-[0.95rem] ${isRTL ? 'font-[Noto_Naskh_Arabic,serif]' : ''}`}>
           {summary}
         </p>
       </div>
@@ -54,7 +413,7 @@ export default function StructuredResponse({ data }) {
 
           {/* Documents */}
           {hasDocs && (
-            <Section icon={FileText} iconColor="text-amber-500" title="Relevant Documents">
+            <Section icon={FileText} iconColor="text-amber-500" title="Relevant Documents" isRTL={false}>
               <ul className="space-y-2">
                 {documents.map((doc, i) => (
                   <li key={i} className="flex items-start gap-2.5 text-slate-700 dark:text-slate-300 text-sm leading-snug">
@@ -71,14 +430,13 @@ export default function StructuredResponse({ data }) {
           {/* Lawyer + Court stacked */}
           {(showLawyer || showCourt) && (
             <div className="flex flex-col gap-4">
-              {/* Lawyer */}
               {showLawyer && (
-                <div className="flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3">
-                  <div>
+                <div className={`flex-1 bg-accent-50 dark:bg-accent-950/50 border border-accent-100 dark:border-accent-800/50 rounded-2xl p-4 flex items-center justify-between gap-3 ${isRTL ? 'flex-row-reverse' : ''}`}>
+                  <div className={isRTL ? 'text-right' : ''}>
                     <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-accent-600 dark:text-accent-400 mb-1">
                       Type of Lawyer
                     </span>
-                    <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                    <span className={`font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight ${isRTL ? 'font-[Noto_Naskh_Arabic,serif]' : ''}`}>
                       {lawyerType}
                     </span>
                   </div>
@@ -87,15 +445,13 @@ export default function StructuredResponse({ data }) {
                   </div>
                 </div>
               )}
-
-              {/* Court */}
               {showCourt && (
-                <div className="flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3">
-                  <div>
+                <div className={`flex-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-800/40 rounded-2xl p-4 flex items-center justify-between gap-3 ${isRTL ? 'flex-row-reverse' : ''}`}>
+                  <div className={isRTL ? 'text-right' : ''}>
                     <span className="block text-[0.65rem] uppercase font-bold tracking-widest text-amber-700 dark:text-amber-400 mb-1">
                       Appropriate Court
                     </span>
-                    <span className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+                    <span className={`font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight ${isRTL ? 'font-[Noto_Naskh_Arabic,serif]' : ''}`}>
                       {court}
                     </span>
                   </div>
@@ -109,17 +465,15 @@ export default function StructuredResponse({ data }) {
         </div>
       )}
 
-      {/* Next Steps / Suggestions — vertical timeline */}
+      {/* Next Steps */}
       {steps.length > 0 && (
-        <Section icon={ListChecks} iconColor="text-accent-600 dark:text-accent-400" title={isRejection ? "Suggestions" : "Next Steps"}>
-        <ol className="relative flex flex-col gap-0">
+        <Section icon={ListChecks} iconColor="text-accent-600 dark:text-accent-400" title={isRejection ? "Suggestions" : "Next Steps"} isRTL={isRTL}>
+        <ol className={`relative flex flex-col gap-0 ${isRTL ? 'pr-0 pl-0' : ''}`}>
           {steps.map((step, i) => (
-            <li key={i} className="flex gap-4 relative pb-5 last:pb-0">
-              {/* Vertical connector line */}
+            <li key={i} className={`flex gap-4 relative pb-5 last:pb-0 ${isRTL ? 'flex-row-reverse' : ''}`}>
               {i < steps.length - 1 && (
-                <div className="absolute left-[13px] top-7 bottom-0 w-px bg-accent-100 dark:bg-accent-800" />
+                <div className={`absolute ${isRTL ? 'right-[13px]' : 'left-[13px]'} top-7 bottom-0 w-px bg-accent-100 dark:bg-accent-800`} />
               )}
-              {/* Step number bubble */}
               <div className="w-7 h-7 rounded-full bg-accent-100 dark:bg-accent-900/60 text-accent-800 dark:text-accent-300 font-bold flex items-center justify-center flex-shrink-0 text-xs z-10">
                 {i + 1}
               </div>
@@ -127,7 +481,7 @@ export default function StructuredResponse({ data }) {
                 <p className="font-semibold text-slate-800 dark:text-slate-100 text-[0.9rem] leading-tight mb-0.5">
                   Step {i + 1}
                 </p>
-                <p className="text-slate-500 dark:text-dark-muted text-sm leading-relaxed">
+                <p className={`text-slate-500 dark:text-dark-muted text-sm leading-relaxed ${isRTL ? 'font-[Noto_Naskh_Arabic,serif]' : ''}`}>
                   {step}
                 </p>
               </div>
@@ -136,12 +490,20 @@ export default function StructuredResponse({ data }) {
         </ol>
       </Section>
       )}
+
+      {/* TTS error toast */}
+      {ttsError && (
+        <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/50 rounded-xl px-4 py-2.5 text-sm text-red-600 dark:text-red-400 flex items-center gap-2 animate-slide-up">
+          <span>🔇</span>
+          <span>{ttsError}</span>
+        </div>
+      )}
+
       {/* Disclaimer footer */}
       <p className="text-xs text-slate-400 dark:text-dark-muted text-center px-4 leading-relaxed">
         ⚠️ This is an educational summary based on publicly available Pakistani law. It is not legal advice.
         <br />Always consult a qualified lawyer for your specific situation.
       </p>
-
     </div>
   );
 }

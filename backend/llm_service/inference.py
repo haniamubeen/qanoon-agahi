@@ -234,11 +234,19 @@ def _is_low_quality(result: dict[str, Any], user_query: str) -> str | None:
         if overlap > 0.75 and len(summary) < 150:
             return f"summary_echoes_query (overlap={overlap:.0%})"
 
-    # Check 3: Steps are all vague filler
+    # Check 3: Steps are all vague filler (English + Roman Urdu + Urdu script)
     vague_phrases = {
+        # English
         "check local laws", "document the incidents", "consult a lawyer",
         "seek legal advice", "contact the authorities", "check the law",
         "review the relevant", "gather evidence", "check local regulations",
+        # Roman Urdu
+        "waqeel se milein", "vakeel se milein", "qanoon dekh lein",
+        "madad le lein", "mashwara karein", "qanoon ka jaiza lein",
+        "saboot ikattha karein", "thane mein jayein",
+        # Urdu script
+        "وکیل سے ملیں", "قانون دیکھ لیں", "مدد لے لیں",
+        "مشورہ کریں", "قانون کا جائزہ لیں", "ثبوت اکٹھا کریں",
     }
     steps = result.get("steps", [])
     if steps:

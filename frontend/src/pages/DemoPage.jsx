@@ -1,7 +1,12 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Scale, MessageSquare, Plus, Search, Clock, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Scale, MessageSquare, Plus, Search, Clock, ChevronLeft, ChevronRight, Loader2, Trash2 } from 'lucide-react';
 import InputBar from '../components/InputBar';
 import StructuredResponse from '../components/StructuredResponse';
+import {
+  apiQueryText, apiQueryVoice,
+  apiCreateChatSession, apiListChatSessions, apiGetChatSession,
+  apiAddChatMessage, apiDeleteChatSession,
+} from '../api';
 
 const prompts = [
   'Property transfer kaise hoti hai?',
@@ -14,8 +19,10 @@ export default function DemoPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [activeChat, setActiveChat] = useState(null);
-  const [chatHistory, setChatHistory] = useState([]);   // sidebar history entries
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [chatHistory, setChatHistory] = useState([]);   // sessions from API
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
   const chatEndRef = useRef(null);
 
   // Auto-scroll to bottom when messages change
@@ -23,43 +30,59 @@ export default function DemoPage() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isLoading]);
 
+  // Load chat history on mount
+  const loadHistory = useCallback(async () => {
+    try {
+      const sessions = await apiListChatSessions();
+      setChatHistory(sessions);
+    } catch (err) {
+      console.error('Failed to load chat history:', err);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  // ── Send Text Query ──────────────────────────────────────────────────────
   const handleSend = async (query) => {
     if (!query.trim() || isLoading) return;
 
     setError(null);
 
-    // Add user message
+    // Add user message to UI immediately
     const userMsg = { role: 'user', content: query };
     setMessages(prev => [...prev, userMsg]);
     setIsLoading(true);
 
     try {
-      const res = await fetch('http://localhost:8000/api/query/text', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
-      });
-
-      if (!res.ok) {
-        throw new Error(`Server error: ${res.status}`);
+      // Create session if this is a new chat
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const title = query.length > 40 ? query.slice(0, 40) + '…' : query;
+        const session = await apiCreateChatSession(title);
+        sessionId = session.id;
+        setActiveSessionId(sessionId);
       }
 
-      const data = await res.json();
+      // Save user message to backend
+      await apiAddChatMessage(sessionId, 'user', query);
 
-      // Add assistant message with structured data (unpacking the data wrapper from FastAPI)
-      const assistantMsg = { role: 'assistant', content: data.data };
+      // Query the RAG pipeline (pass sessionId for context-aware follow-ups)
+      const data = await apiQueryText(query, sessionId);
+      const assistantContent = data.data;
+
+      // Save assistant response to backend
+      await apiAddChatMessage(sessionId, 'assistant', assistantContent.summary || '', assistantContent);
+
+      // Add assistant message to UI
+      const assistantMsg = { role: 'assistant', content: assistantContent };
       setMessages(prev => [...prev, assistantMsg]);
 
-      // Add to sidebar history
-      const historyEntry = {
-        id: Date.now(),
-        title: query.length > 30 ? query.slice(0, 30) + '…' : query,
-        time: 'Just now',
-        preview: query,
-        messages: [...messages, userMsg, assistantMsg],
-      };
-      setChatHistory(prev => [historyEntry, ...prev]);
-      setActiveChat(historyEntry.id);
+      // Refresh sidebar history
+      await loadHistory();
 
     } catch (err) {
       setError(err.message || 'Failed to get response. Please try again.');
@@ -68,6 +91,7 @@ export default function DemoPage() {
     }
   };
 
+  // ── Send Voice Query ─────────────────────────────────────────────────────
   const handleVoiceSend = async (audioFile) => {
     if (isLoading) return;
 
@@ -75,35 +99,31 @@ export default function DemoPage() {
     setIsLoading(true);
 
     try {
-      const formData = new FormData();
-      formData.append('file', audioFile);
+      const data = await apiQueryVoice(audioFile);
 
-      const res = await fetch('http://localhost:8000/api/query/voice', {
-        method: 'POST',
-        body: formData,
-      });
+      const transcribedQuery = data.query;
+      const assistantContent = data.data;
 
-      if (!res.ok) {
-        throw new Error(`Server error: ${res.status}`);
+      // Create session if new chat
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const title = transcribedQuery.length > 40 ? transcribedQuery.slice(0, 40) + '…' : transcribedQuery;
+        const session = await apiCreateChatSession(title);
+        sessionId = session.id;
+        setActiveSessionId(sessionId);
       }
 
-      const data = await res.json();
+      // Save both messages
+      await apiAddChatMessage(sessionId, 'user', transcribedQuery);
+      await apiAddChatMessage(sessionId, 'assistant', assistantContent.summary || '', assistantContent);
 
-      const userMsg = { role: 'user', content: data.query };
-      const assistantMsg = { role: 'assistant', content: data.data };
-
+      // Update UI
+      const userMsg = { role: 'user', content: transcribedQuery };
+      const assistantMsg = { role: 'assistant', content: assistantContent };
       setMessages(prev => [...prev, userMsg, assistantMsg]);
 
-      // Add to sidebar history
-      const historyEntry = {
-        id: Date.now(),
-        title: data.query.length > 30 ? data.query.slice(0, 30) + '…' : data.query,
-        time: 'Just now',
-        preview: data.query,
-        messages: [...messages, userMsg, assistantMsg],
-      };
-      setChatHistory(prev => [historyEntry, ...prev]);
-      setActiveChat(historyEntry.id);
+      // Refresh sidebar
+      await loadHistory();
 
     } catch (err) {
       setError(err.message || 'Failed to get voice response. Please try again.');
@@ -112,23 +132,77 @@ export default function DemoPage() {
     }
   };
 
+  // ── Load a Past Session ──────────────────────────────────────────────────
+  const handleHistoryClick = async (session) => {
+    if (session.id === activeSessionId) return;
+
+    setError(null);
+    setIsLoading(true);
+
+    try {
+      const detail = await apiGetChatSession(session.id);
+      setActiveSessionId(session.id);
+
+      // Convert messages to the format DemoPage expects
+      const loadedMessages = detail.messages.map((m) => ({
+        role: m.role,
+        content: m.role === 'assistant' ? (m.structured_data || m.content) : m.content,
+      }));
+      setMessages(loadedMessages);
+    } catch (err) {
+      setError('Failed to load conversation.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // ── Delete a Session ─────────────────────────────────────────────────────
+  const handleDeleteSession = async (e, sessionId) => {
+    e.stopPropagation();
+    try {
+      await apiDeleteChatSession(sessionId);
+      if (activeSessionId === sessionId) {
+        setMessages([]);
+        setActiveSessionId(null);
+      }
+      await loadHistory();
+    } catch (err) {
+      console.error('Failed to delete session:', err);
+    }
+  };
+
+  // ── New Chat ─────────────────────────────────────────────────────────────
+  const handleNewChat = () => {
+    setMessages([]);
+    setActiveSessionId(null);
+    setError(null);
+  };
+
   const handlePromptClick = (prompt) => {
     handleSend(prompt);
   };
 
-  const handleHistoryClick = (chat) => {
-    setActiveChat(chat.id);
-    setMessages(chat.messages || []);
-    setError(null);
-  };
-
-  const handleNewChat = () => {
-    setMessages([]);
-    setActiveChat(null);
-    setError(null);
-  };
-
   const hasConversation = messages.length > 0;
+
+  // Filter sidebar by search query
+  const filteredHistory = searchQuery.trim()
+    ? chatHistory.filter(s => s.title.toLowerCase().includes(searchQuery.toLowerCase()))
+    : chatHistory;
+
+  // Format time
+  const formatTime = (dateStr) => {
+    const d = new Date(dateStr);
+    const now = new Date();
+    const diffMs = now - d;
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return 'Just now';
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 24) return `${diffHours}h ago`;
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays < 7) return `${diffDays}d ago`;
+    return d.toLocaleDateString();
+  };
 
   return (
     <div className="flex h-screen pt-16 bg-brand-50 dark:bg-dark-bg overflow-hidden">
@@ -154,6 +228,8 @@ export default function DemoPage() {
               <input
                 type="text"
                 placeholder="Search conversations..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 text-xs bg-brand-50 dark:bg-dark-bg border border-brand-200 dark:border-dark-border rounded-lg focus:outline-none focus:ring-1 focus:ring-accent-500 text-brand-700 dark:text-slate-300 placeholder:text-brand-400"
               />
             </div>
@@ -162,29 +238,47 @@ export default function DemoPage() {
           {/* Chat List */}
           <div className="flex-1 overflow-y-auto px-2 pb-4">
             <p className="px-2 pt-2 pb-1 text-[10px] font-bold text-brand-400 uppercase tracking-widest">Recent</p>
-            {chatHistory.length === 0 && (
+
+            {historyLoading && (
+              <div className="flex justify-center py-6">
+                <Loader2 size={18} className="animate-spin text-brand-400" />
+              </div>
+            )}
+
+            {!historyLoading && filteredHistory.length === 0 && (
               <p className="px-3 py-4 text-xs text-brand-400 dark:text-dark-muted text-center">
-                No conversations yet. Ask a question to get started!
+                {searchQuery ? 'No matching conversations.' : 'No conversations yet. Ask a question to get started!'}
               </p>
             )}
-            {chatHistory.map((chat) => (
+
+            {filteredHistory.map((session) => (
               <button
-                key={chat.id}
-                onClick={() => handleHistoryClick(chat)}
-                className={`w-full text-left px-3 py-3 rounded-xl mb-1 transition-all duration-150 group ${activeChat === chat.id ? 'bg-accent-50 dark:bg-accent-900/20 border border-accent-200 dark:border-accent-800/40' : 'hover:bg-brand-100 dark:hover:bg-dark-card border border-transparent'}`}
+                key={session.id}
+                onClick={() => handleHistoryClick(session)}
+                className={`w-full text-left px-3 py-3 rounded-xl mb-1 transition-all duration-150 group ${activeSessionId === session.id ? 'bg-accent-50 dark:bg-accent-900/20 border border-accent-200 dark:border-accent-800/40' : 'hover:bg-brand-100 dark:hover:bg-dark-card border border-transparent'}`}
               >
                 <div className="flex items-start gap-2.5">
-                  <MessageSquare size={14} className={`mt-0.5 flex-shrink-0 ${activeChat === chat.id ? 'text-accent-600 dark:text-accent-400' : 'text-brand-400 group-hover:text-brand-600 dark:group-hover:text-slate-300'}`} />
+                  <MessageSquare size={14} className={`mt-0.5 flex-shrink-0 ${activeSessionId === session.id ? 'text-accent-600 dark:text-accent-400' : 'text-brand-400 group-hover:text-brand-600 dark:group-hover:text-slate-300'}`} />
                   <div className="min-w-0 flex-1">
-                    <p className={`text-sm font-medium truncate ${activeChat === chat.id ? 'text-accent-700 dark:text-accent-300' : 'text-brand-800 dark:text-slate-200'}`}>
-                      {chat.title}
+                    <p className={`text-sm font-medium truncate ${activeSessionId === session.id ? 'text-accent-700 dark:text-accent-300' : 'text-brand-800 dark:text-slate-200'}`}>
+                      {session.title}
                     </p>
-                    <p className="text-xs text-brand-400 dark:text-dark-muted truncate mt-0.5">{chat.preview}</p>
+                    <p className="text-xs text-brand-400 dark:text-dark-muted truncate mt-0.5">
+                      {session.message_count} message{session.message_count !== 1 ? 's' : ''}
+                    </p>
                   </div>
+                  {/* Delete button */}
+                  <button
+                    onClick={(e) => handleDeleteSession(e, session.id)}
+                    className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-brand-400 hover:text-red-500 transition-all flex-shrink-0"
+                    title="Delete conversation"
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
                 <div className="flex items-center gap-1 mt-1 ml-6">
                   <Clock size={10} className="text-brand-300" />
-                  <span className="text-[10px] text-brand-400">{chat.time}</span>
+                  <span className="text-[10px] text-brand-400">{formatTime(session.updated_at)}</span>
                 </div>
               </button>
             ))}

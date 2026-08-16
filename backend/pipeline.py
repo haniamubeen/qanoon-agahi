@@ -38,15 +38,17 @@ SAGE = "#88B04B"
 DARK_GREEN = "#3A5F0B"
 
 
-def run_rag_pipeline(query: str, top_k: int = 5) -> dict:
+def run_rag_pipeline(query: str, top_k: int = 5, conversation_history: list[dict] | None = None) -> dict:
     """Execute the full RAG pipeline for a legal query.
 
     Args:
         query: The user's legal question (English or Urdu).
         top_k: Number of documents to retrieve.
+        conversation_history: Optional list of previous messages in this session
+            for context-aware follow-up queries. Each dict has 'role' and 'content'.
 
     Returns:
-        A dict with keys: summary, docs, lawyer, court, steps.
+        A dict with keys: summary, docs, lawyer, court, steps, language.
     """
     import gc
 
@@ -75,7 +77,10 @@ def run_rag_pipeline(query: str, top_k: int = 5) -> dict:
 
     # Step 3: Build the prompt (using ORIGINAL query so LLM responds in user's language)
     console.print(f"\n[bold {PISTACHIO}]📝 Step 3:[/] Building context prompt…")
-    system_prompt, user_prompt = build_prompt(query, results)
+    if conversation_history:
+        console.print(f"  [dim]Including {len(conversation_history)} previous messages for context.[/dim]")
+    system_prompt, user_prompt, detected_lang = build_prompt(query, results, conversation_history)
+    console.print(f"  [dim]Detected language: {detected_lang}[/dim]")
 
     # ── FREE search engine RAM before Llama-3 runs ───────────────────────
     # On a 16GB machine, MiniLM + BM25 + ChromaDB consume ~4-5GB.
@@ -88,6 +93,9 @@ def run_rag_pipeline(query: str, top_k: int = 5) -> dict:
     # Step 4: Generate response from local LLM
     console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from Llama-3.1…")
     response = generate_response(system_prompt, user_prompt)
+
+    # Attach detected language so frontend can apply RTL styling
+    response["language"] = detected_lang
 
     return response
 

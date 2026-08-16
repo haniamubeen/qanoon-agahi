@@ -1,0 +1,6 @@
+Backend:
+.\venv\Scripts\activate
+fastapi run api/server.py --port 8000
+
+Frontend:
+npm run dev

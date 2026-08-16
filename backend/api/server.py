@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import tempfile
+from typing import Optional
 from pathlib import Path
 
 # Ensure backend root is importable
@@ -22,11 +23,20 @@ if str(_BACKEND_DIR) not in sys.path:
 # It is lazy-imported inside the voice endpoint to avoid consuming RAM
 # when only text queries are being used. This prevents Ollama from
 # unloading Llama-3 due to memory pressure.
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from contextlib import asynccontextmanager
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline import run_rag_pipeline
+from database import init_db, ChatSession, ChatMessage, get_db
+from api.auth import router as auth_router
+from api.admin import router as admin_router
+from api.chat import router as chat_router
+from api.tts import router as tts_router
+from api.middleware import get_current_user
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logger = logging.getLogger(__name__)
@@ -41,12 +51,30 @@ logging.basicConfig(
 # Whisper is loaded on-demand for voice queries and unloaded after transcription.
 WHISPER_MODEL_SIZE = "base"
 
+
+# ── Lifespan (DB init on startup) ───────────────────────────────────────────
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize database tables on startup."""
+    logger.info("⚖️  Initializing Qanoon Agahi database...")
+    await init_db()
+    logger.info("✅ Database initialized successfully.")
+    yield
+
+
 # ── FastAPI App ──────────────────────────────────────────────────────────────
 app = FastAPI(
     title="Qanoon Agahi API",
     description="Local, privacy-first legal rights awareness API for Pakistani citizens.",
-    version="1.0.0",
+    version="2.0.0",
+    lifespan=lifespan,
 )
+
+# ── Mount Routers ────────────────────────────────────────────────────────────
+app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(chat_router)
+app.include_router(tts_router)
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
 # Allow the React/Vite frontend running on common dev ports
@@ -69,6 +97,7 @@ app.add_middleware(
 class QueryRequest(BaseModel):
     """Payload sent by the frontend."""
     query: str = Field(..., min_length=1, max_length=500, description="Legal question in English or Urdu")
+    session_id: Optional[str] = Field(None, description="Chat session ID for context-aware follow-ups")
 
 
 class LegalResponseModel(BaseModel):
@@ -78,6 +107,7 @@ class LegalResponseModel(BaseModel):
     lawyer: str = ""
     court: str = ""
     steps: list[str] = []
+    language: str = "english"
 
 
 class QueryResponse(BaseModel):
@@ -91,20 +121,29 @@ class QueryResponse(BaseModel):
 @app.get("/health")
 async def health_check():
     """Simple health check to verify the server is running."""
-    return {"status": "ok", "service": "Qanoon Agahi API", "version": "1.0.0"}
+    return {"status": "ok", "service": "Qanoon Agahi API", "version": "2.0.0"}
 
 
 @app.post("/api/query/text", response_model=QueryResponse)
-async def query_text(request: QueryRequest):
+async def query_text(
+    request: QueryRequest,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Process a legal text query through the RAG pipeline.
 
     Receives a user question, retrieves relevant legal documents,
     sends them to the local LLM, and returns a structured response.
+    If session_id is provided, loads recent conversation history for context.
+    Requires authentication.
     """
-    logger.info("Received query: %s", request.query)
+    logger.info("Received query from user %s: %s", current_user.email, request.query)
 
     try:
-        result = run_rag_pipeline(request.query)
+        # Load conversation history if session_id is provided
+        conversation_history = await _load_session_history(db, request.session_id, current_user.id)
+
+        result = run_rag_pipeline(request.query, conversation_history=conversation_history)
 
         return QueryResponse(
             success=True,
@@ -120,9 +159,11 @@ async def query_text(request: QueryRequest):
 
 
 @app.post("/api/query/voice", response_model=QueryResponse)
-async def query_voice(file: UploadFile = File(...)):
-    """Process a voice query through Whisper and the RAG pipeline."""
-    logger.info("Received voice query: %s", file.filename)
+async def query_voice(file: UploadFile = File(...), current_user=Depends(get_current_user)):
+    """Process a voice query through Whisper and the RAG pipeline.
+    Requires authentication.
+    """
+    logger.info("Received voice query from user %s: %s", current_user.email, file.filename)
 
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_file:
@@ -174,6 +215,53 @@ async def query_voice(file: UploadFile = File(...)):
     finally:
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
+
+
+# ── Helper: Load Session History ─────────────────────────────────────────────
+async def _load_session_history(
+    db: AsyncSession,
+    session_id: str | None,
+    user_id: str,
+) -> list[dict[str, str]] | None:
+    """Load recent messages from a chat session for context-aware responses.
+
+    Returns None if session_id is not provided or session not found.
+    Returns the last 6 messages (3 turns) as a list of {role, content} dicts.
+    """
+    if not session_id:
+        return None
+
+    # Verify session belongs to user
+    session = await db.scalar(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == user_id,
+        )
+    )
+    if not session:
+        return None
+
+    # Load recent messages (last 6 = 3 user-assistant turns)
+    result = await db.scalars(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.created_at)
+    )
+    messages = result.all()
+
+    if not messages:
+        return None
+
+    # Convert to simple dicts; for assistant messages use the summary from structured_data
+    history = []
+    for m in messages[-6:]:
+        content = m.content
+        if m.role == "assistant" and m.structured_data:
+            content = m.structured_data.get("summary", m.content)
+        history.append({"role": m.role, "content": content})
+
+    logger.info("Loaded %d messages from session %s for context.", len(history), session_id[:8])
+    return history
 
 
 if __name__ == "__main__":
