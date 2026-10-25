@@ -45,4 +45,4 @@ passlib[bcrypt]>=1.7.4
 python-jose[cryptography]>=3.3.0
 
 # Text-to-Speech (Phase 10 – Microsoft Neural TTS)
-edge-tts>=7.0.0
+edge-tts>=7.3.1

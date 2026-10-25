@@ -15,7 +15,7 @@ function Section({ icon: Icon, iconColor, title, children, isRTL }) {
 }
 
 
-// ── TTS Hook (Backend edge-tts) ─────────────────────────────────────────────
+// ── TTS Hook (Hybrid: Backend Neural Edge-TTS with Browser Native Fallback) ──
 function useSpeech() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -37,18 +37,30 @@ function useSpeech() {
       .catch(() => {}); // Silently fail if backend not available
   }, []);
 
+  // Stop all playback immediately
+  const stop = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsPlaying(false);
+    setIsLoading(false);
+  }, []);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-      }
+      stop();
     };
-  }, []);
+  }, [stop]);
 
   const selectVoice = useCallback((voiceName) => {
     setSelectedVoice(voiceName);
@@ -60,26 +72,93 @@ function useSpeech() {
     localStorage.setItem('qa_tts_rate', newRate);
   }, []);
 
-  const speak = useCallback(async (text, language) => {
-    // Stop any current playback
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
-    if (blobUrlRef.current) {
-      URL.revokeObjectURL(blobUrlRef.current);
-      blobUrlRef.current = null;
-    }
+  // Offline / Air-Gapped SpeechSynthesis fallback
+  const speakNative = useCallback((text, language, rateStr) => {
+    return new Promise((resolve, reject) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        reject(new Error('Browser does not support Speech Synthesis'));
+        return;
+      }
 
+      window.speechSynthesis.cancel();
+
+      // Convert rate string like "+0%", "+15%", "-15%" to multiplier 0.6 - 1.8
+      let numRate = 1.0;
+      try {
+        const val = parseInt(rateStr.replace('%', '').replace('+', ''), 10);
+        if (!isNaN(val)) {
+          numRate = Math.max(0.6, Math.min(1.8, 1.0 + (val / 100)));
+        }
+      } catch {
+        numRate = 1.0;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = numRate;
+
+      if (language === 'urdu_script' || language === 'roman_urdu') {
+        utterance.lang = 'ur-PK';
+      } else {
+        utterance.lang = 'en-US';
+      }
+
+      // Match system voice if available
+      const avail = window.speechSynthesis.getVoices();
+      if (avail && avail.length > 0) {
+        let match = null;
+        if (language === 'urdu_script' || language === 'roman_urdu') {
+          match = avail.find(v => v.lang.startsWith('ur') || v.lang.startsWith('hi')) ||
+                  avail.find(v => v.name.toLowerCase().includes('urdu') || v.name.toLowerCase().includes('hindi'));
+        }
+        if (!match) {
+          match = avail.find(v => v.lang.startsWith('en')) || avail[0];
+        }
+        if (match) utterance.voice = match;
+      }
+
+      utterance.onstart = () => {
+        setIsPlaying(true);
+        setIsLoading(false);
+      };
+
+      utterance.onend = () => {
+        setIsPlaying(false);
+        setIsLoading(false);
+      };
+
+      utterance.onerror = (err) => {
+        setIsPlaying(false);
+        setIsLoading(false);
+        if (err.error === 'interrupted' || err.error === 'canceled') {
+          resolve({ fallback: true });
+        } else {
+          reject(err);
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+      setIsPlaying(true);
+      setIsLoading(false);
+      resolve({ fallback: true });
+    });
+  }, []);
+
+  const speak = useCallback(async (text, language) => {
+    stop();
     setIsLoading(true);
 
-    try {
-      console.log('[TTS] Requesting audio...', { language, voice: selectedVoice || 'auto', rate });
-      const blob = await apiTTSSpeak(text, language, selectedVoice || null, rate);
-      console.log('[TTS] Received audio blob:', blob.size, 'bytes, type:', blob.type);
+    // If user explicitly chose device voice
+    if (selectedVoice === 'browser_native') {
+      return await speakNative(text, language, rate);
+    }
 
-      if (blob.size === 0) {
-        throw new Error('Received empty audio from server');
+    // Try Neural TTS from backend
+    try {
+      console.log('[TTS] Requesting neural audio...', { language, voice: selectedVoice || 'auto', rate });
+      const blob = await apiTTSSpeak(text, language, selectedVoice || null, rate);
+
+      if (!blob || blob.size === 0) {
+        throw new Error('Received empty audio from backend');
       }
 
       const url = URL.createObjectURL(blob);
@@ -88,35 +167,33 @@ function useSpeech() {
       const audio = new Audio(url);
       audioRef.current = audio;
 
-      // Set up event handlers BEFORE calling play
-      audio.onended = () => { setIsPlaying(false); };
+      audio.onended = () => {
+        setIsPlaying(false);
+        setIsLoading(false);
+      };
       audio.onerror = (e) => {
         console.error('[TTS] Audio playback error:', e);
         setIsPlaying(false);
         setIsLoading(false);
       };
 
-      // play() returns a promise
       await audio.play();
       setIsPlaying(true);
       setIsLoading(false);
-      console.log('[TTS] Playback started');
-    } catch (err) {
-      console.error('[TTS] Error:', err);
-      setIsLoading(false);
-      setIsPlaying(false);
-      throw err; // Re-throw so handleListen can catch it
+      console.log('[TTS] Neural playback started');
+      return { fallback: false };
+    } catch (neuralErr) {
+      console.warn('[TTS] Neural TTS failed, activating browser-native fallback:', neuralErr);
+      try {
+        const res = await speakNative(text, language, rate);
+        return res;
+      } catch (nativeErr) {
+        console.error('[TTS] Native fallback also failed:', nativeErr);
+        stop();
+        throw nativeErr;
+      }
     }
-  }, [selectedVoice, rate]);
-
-  const stop = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
-    setIsPlaying(false);
-    setIsLoading(false);
-  }, []);
+  }, [selectedVoice, rate, speakNative, stop]);
 
   return { isPlaying, isLoading, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate };
 }
@@ -206,7 +283,23 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           }`}
         >
           <span className="text-base">✨</span>
-          Auto (Urdu for اردو, English otherwise)
+          <span>Auto (Neural with Offline Fallback)</span>
+        </button>
+
+        {/* Offline Browser Native option */}
+        <button
+          onClick={() => { onSelectVoice('browser_native'); onClose(); }}
+          className={`w-full text-left px-4 py-2.5 text-sm transition-colors flex items-center gap-2 border-b border-slate-100 dark:border-dark-border ${
+            selectedVoice === 'browser_native'
+              ? 'bg-accent-50 dark:bg-accent-900/20 text-accent-700 dark:text-accent-300 font-semibold'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-dark-card'
+          }`}
+        >
+          <span className="text-base">💻</span>
+          <div>
+            <div className="font-medium text-xs">Device Voice</div>
+            <div className="text-[10px] text-slate-400 dark:text-dark-muted">Browser Native · 100% Offline</div>
+          </div>
         </button>
 
         {sortedKeys.map(langLabel => (
@@ -281,6 +374,7 @@ export default function StructuredResponse({ data }) {
   }, [showVoiceSettings]);
 
   const [ttsError, setTtsError] = useState(null);
+  const [ttsNotice, setTtsNotice] = useState(null);
 
   const handleListen = async () => {
     if (isPlaying || isLoading) {
@@ -289,6 +383,7 @@ export default function StructuredResponse({ data }) {
     }
 
     setTtsError(null);
+    setTtsNotice(null);
 
     // Build full readable text
     let fullText = summary;
@@ -302,17 +397,24 @@ export default function StructuredResponse({ data }) {
     }
 
     try {
-      await speak(fullText, language);
+      const res = await speak(fullText, language);
+      if (res && res.fallback) {
+        setTtsNotice('Audio playing via device speech (offline fallback)');
+        setTimeout(() => setTtsNotice(null), 5000);
+      }
     } catch (err) {
-      setTtsError('Could not play audio. Please check your connection and try again.');
+      console.error('[TTS] Audio playback error:', err);
+      setTtsError('Could not play audio. Please ensure device sound is enabled.');
       setTimeout(() => setTtsError(null), 5000);
     }
   };
 
   // Get current voice label for display
-  const currentVoiceLabel = selectedVoice
-    ? (selectedVoice.split('-').pop() || selectedVoice).replace('Neural', '')
-    : 'Auto';
+  const currentVoiceLabel = selectedVoice === 'browser_native'
+    ? 'Device'
+    : selectedVoice
+      ? (selectedVoice.split('-').pop() || selectedVoice).replace('Neural', '')
+      : 'Auto';
 
   return (
     <div className="animate-slide-up w-full flex flex-col gap-4">
@@ -399,6 +501,26 @@ export default function StructuredResponse({ data }) {
           )}
         </div>
       </div>
+
+      {/* TTS Status Banner (Notice / Error) */}
+      {(ttsNotice || ttsError) && (
+        <div className={`px-4 py-2.5 rounded-xl text-xs flex items-center justify-between gap-2 shadow-sm animate-slide-up ${
+          ttsError
+            ? 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/50'
+            : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50'
+        }`}>
+          <div className="flex items-center gap-2">
+            <span className="text-sm">{ttsError ? '🔇' : '🔊'}</span>
+            <span className="font-medium">{ttsError || ttsNotice}</span>
+          </div>
+          <button
+            onClick={() => { setTtsError(null); setTtsNotice(null); }}
+            className="text-[11px] opacity-60 hover:opacity-100 font-bold px-1"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Summary card */}
       <div className={`bg-brand-50 dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-2xl p-5 shadow-sm ${isRTL ? 'text-right' : ''}`} dir={isRTL ? 'rtl' : 'ltr'}>
@@ -489,14 +611,6 @@ export default function StructuredResponse({ data }) {
           ))}
         </ol>
       </Section>
-      )}
-
-      {/* TTS error toast */}
-      {ttsError && (
-        <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/50 rounded-xl px-4 py-2.5 text-sm text-red-600 dark:text-red-400 flex items-center gap-2 animate-slide-up">
-          <span>🔇</span>
-          <span>{ttsError}</span>
-        </div>
       )}
 
       {/* Disclaimer footer */}
