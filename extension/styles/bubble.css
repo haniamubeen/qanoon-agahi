@@ -1,0 +1,11 @@
+/* bubble.css – External CSS loaded by manifest content_scripts (not used in shadow DOM) */
+/* The actual styles are embedded inside content.js shadow DOM for full isolation. */
+/* This file exists because manifest.json requires at least one CSS entry. */
+
+/* Prevent the extension root container from affecting page layout */
+#qanoon-agahi-root {
+  all: initial;
+  position: fixed;
+  z-index: 2147483647;
+  pointer-events: none;
+}

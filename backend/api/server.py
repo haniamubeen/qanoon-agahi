@@ -77,16 +77,10 @@ app.include_router(chat_router)
 app.include_router(tts_router)
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
-# Allow the React/Vite frontend running on common dev ports
+# Allow the React/Vite frontend and browser extension
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",    # Vite default
-        "http://localhost:3000",    # CRA / Next.js default
-        "http://localhost:4173",    # Vite preview
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origin_regex=r"^(http://localhost:\d+|http://127\.0\.0\.1:\d+|chrome-extension://[a-z]+)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
