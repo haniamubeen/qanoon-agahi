@@ -90,7 +90,7 @@ app.add_middleware(
 # ── Request / Response Models ────────────────────────────────────────────────
 class QueryRequest(BaseModel):
     """Payload sent by the frontend."""
-    query: str = Field(..., min_length=1, max_length=500, description="Legal question in English or Urdu")
+    query: str = Field(..., min_length=1, max_length=4000, description="Legal question in English or Urdu")
     session_id: Optional[str] = Field(None, description="Chat session ID for context-aware follow-ups")
 
 

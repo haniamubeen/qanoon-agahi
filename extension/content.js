@@ -616,7 +616,11 @@
   function addError(message) {
     const el = document.createElement('div');
     el.className = 'qa-error';
-    el.textContent = '⚠️ ' + message;
+    let text = message;
+    if (typeof text === 'object' && text !== null) {
+      text = text.message || text.msg || text.detail || JSON.stringify(text);
+    }
+    el.textContent = '⚠️ ' + text;
     messagesEl.appendChild(el);
     scrollToBottom();
   }

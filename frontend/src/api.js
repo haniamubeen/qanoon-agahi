@@ -102,6 +102,18 @@ async function refreshAccessToken() {
 }
 
 
+function formatErrorDetail(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail.map(d => d.msg || JSON.stringify(d)).join('; ');
+  }
+  if (typeof detail === 'object') {
+    return detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
 // ── Auth API ────────────────────────────────────────────────────────────────
 export async function apiRegister(email, fullName, password, city, dob) {
   const res = await fetch(`${API_BASE}/api/auth/register`, {
@@ -110,7 +122,7 @@ export async function apiRegister(email, fullName, password, city, dob) {
     body: JSON.stringify({ email, full_name: fullName, password, city, dob }),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Registration failed');
+  if (!res.ok) throw new Error(formatErrorDetail(data.detail, 'Registration failed'));
   return data;
 }
 
@@ -121,7 +133,7 @@ export async function apiLogin(email, password) {
     body: JSON.stringify({ email, password }),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Login failed');
+  if (!res.ok) throw new Error(formatErrorDetail(data.detail, 'Login failed'));
 
   setTokens(data.access_token, data.refresh_token);
   setStoredUser(data.user);
@@ -162,7 +174,7 @@ export async function apiQueryText(query, sessionId = null) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Query failed');
+    throw new Error(formatErrorDetail(err.detail, 'Query failed'));
   }
   return res.json();
 }

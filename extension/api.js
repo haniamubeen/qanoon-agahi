@@ -101,6 +101,20 @@ async function refreshAccessToken() {
 }
 
 
+// ── Error Format Helper ─────────────────────────────────────────────────────
+
+function formatErrorDetail(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail.map(d => d.msg || (d.loc ? `${d.loc.join('.')}: ${d.type}` : JSON.stringify(d))).join('; ');
+  }
+  if (typeof detail === 'object') {
+    return detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
 // ── Auth API ────────────────────────────────────────────────────────────────
 
 async function apiLogin(email, password) {
@@ -112,7 +126,7 @@ async function apiLogin(email, password) {
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.detail || 'Login failed');
+    throw new Error(formatErrorDetail(errData.detail, 'Login failed'));
   }
 
   const data = await res.json();
@@ -151,7 +165,7 @@ async function apiQueryText(query) {
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    const err = new Error(errData.detail || `Query failed (${res.status})`);
+    const err = new Error(formatErrorDetail(errData.detail, `Query failed (${res.status})`));
     err.status = res.status;
     throw err;
   }
