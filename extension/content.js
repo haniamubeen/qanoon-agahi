@@ -472,29 +472,57 @@
   // ── Send Query ──────────────────────────────────────────────────────────
 
   async function sendQuery(query) {
-    if (!query.trim() || isSending || !isLoggedIn) return;
+    if (!query || !query.trim() || isSending) return;
 
+    // Verify authentication from storage dynamically
+    let token = null;
+    try {
+      const data = await chrome.storage.local.get(['qa_access_token']);
+      token = data ? data.qa_access_token : null;
+    } catch (e) {
+      console.warn('[QA] Storage read error:', e);
+    }
+
+    if (!token) {
+      isLoggedIn = false;
+      authBanner.style.display = 'block';
+      inputEl.placeholder = 'Please log in first…';
+      addError('Please log in first by clicking the ⚖️ Qanoon Agahi extension icon in your browser toolbar.');
+      return;
+    }
+
+    isLoggedIn = true;
+    authBanner.style.display = 'none';
     isSending = true;
     sendBtn.disabled = true;
+
+    // Clear the input box now that sending is confirmed
+    inputEl.value = '';
 
     // Clear welcome message on first query
     const welcome = messagesEl.querySelector('.qa-welcome');
     if (welcome) welcome.remove();
 
-    // Add user message
+    // Add user message to UI immediately
     addUserMessage(query);
 
-    // Show loading
+    // Show loading indicator
     const loadingEl = addLoading();
 
     try {
-      // Route fetch through background service worker to avoid CORS issues
-      const result = await chrome.runtime.sendMessage({
+      // Send query to background service worker with a timeout guard
+      const responsePromise = chrome.runtime.sendMessage({
         type: 'QANOON_QUERY',
         query: query,
       });
 
-      loadingEl.remove();
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Request timed out while waiting for local LLM response.')), 120000)
+      );
+
+      const result = await Promise.race([responsePromise, timeoutPromise]);
+
+      if (loadingEl && loadingEl.parentNode) loadingEl.remove();
 
       if (!result || result.error) {
         if (result && result.status === 401) {
@@ -509,8 +537,14 @@
 
       addAssistantMessage(result.data);
     } catch (err) {
-      loadingEl.remove();
-      addError(err.message || 'Failed to get response. Is the backend running?');
+      if (loadingEl && loadingEl.parentNode) loadingEl.remove();
+
+      const msg = err.message || '';
+      if (msg.includes('Extension context invalidated')) {
+        addError('Extension was reloaded. Please refresh this webpage to reconnect.');
+      } else {
+        addError(msg || 'Failed to get response. Is the backend running on localhost:8000?');
+      }
     } finally {
       isSending = false;
       sendBtn.disabled = false;
@@ -520,23 +554,24 @@
 
   // ── Input Handlers ──────────────────────────────────────────────────────
 
+  async function handleSend() {
+    const query = inputEl.value.trim();
+    if (!query) return;
+    if (isSending) return;
+
+    await sendQuery(query);
+  }
+
   inputEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      const query = inputEl.value.trim();
-      if (query) {
-        inputEl.value = '';
-        sendQuery(query);
-      }
+      handleSend();
     }
   });
 
-  sendBtn.addEventListener('click', () => {
-    const query = inputEl.value.trim();
-    if (query) {
-      inputEl.value = '';
-      sendQuery(query);
-    }
+  sendBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    handleSend();
   });
 
   // ── Message Rendering ─────────────────────────────────────────────────
