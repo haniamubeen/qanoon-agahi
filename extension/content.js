@@ -488,32 +488,26 @@
     const loadingEl = addLoading();
 
     try {
-      const token = (await chrome.storage.local.get('qa_access_token')).qa_access_token;
-
-      const res = await fetch('http://localhost:8000/api/query/text', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({ query }),
+      // Route fetch through background service worker to avoid CORS issues
+      const result = await chrome.runtime.sendMessage({
+        type: 'QANOON_QUERY',
+        query: query,
       });
 
       loadingEl.remove();
 
-      if (res.status === 401) {
-        isLoggedIn = false;
-        authBanner.style.display = 'block';
-        addError('Session expired. Please log in again via the extension popup.');
+      if (!result || result.error) {
+        if (result && result.status === 401) {
+          isLoggedIn = false;
+          authBanner.style.display = 'block';
+          addError('Session expired. Please log in again via the extension popup.');
+        } else {
+          addError((result && result.error) || 'Failed to communicate with extension service worker.');
+        }
         return;
       }
 
-      if (!res.ok) {
-        throw new Error(`Server error (${res.status})`);
-      }
-
-      const data = await res.json();
-      addAssistantMessage(data.data);
+      addAssistantMessage(result.data);
     } catch (err) {
       loadingEl.remove();
       addError(err.message || 'Failed to get response. Is the backend running?');

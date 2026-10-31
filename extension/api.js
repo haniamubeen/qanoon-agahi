@@ -151,7 +151,9 @@ async function apiQueryText(query) {
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.detail || 'Query failed');
+    const err = new Error(errData.detail || `Query failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
 
   return res.json();

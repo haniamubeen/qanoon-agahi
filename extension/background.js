@@ -7,6 +7,8 @@
  * - Extension install/update lifecycle
  */
 
+importScripts('api.js');
+
 // ── Context Menu Setup ──────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -67,6 +69,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }).catch(() => {}); // Ignore tabs where content script isn't loaded
       });
     });
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'QANOON_QUERY') {
+    // Execute query via background service worker to bypass page CORS & mixed-content rules
+    (async () => {
+      try {
+        const res = await apiQueryText(message.query);
+        sendResponse({ data: res.data });
+      } catch (err) {
+        console.error('[QA Extension] Query error:', err);
+        sendResponse({
+          error: err.message || 'Failed to get response',
+          status: err.status || 500,
+        });
+      }
+    })();
+    return true; // Keep message channel open for async response
+  }
+
+  if (message.type === 'QANOON_OPEN_POPUP') {
+    if (chrome.action && chrome.action.openPopup) {
+      chrome.action.openPopup().catch(() => {});
+    }
     sendResponse({ ok: true });
     return false;
   }

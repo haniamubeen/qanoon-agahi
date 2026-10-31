@@ -77,10 +77,10 @@ app.include_router(chat_router)
 app.include_router(tts_router)
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
-# Allow the React/Vite frontend and browser extension
+# Allow the React/Vite frontend and browser extension (Chrome + Edge)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^(http://localhost:\d+|http://127\.0\.0\.1:\d+|chrome-extension://[a-z]+)$",
+    allow_origin_regex=r"^(http://localhost:\d+|http://127\.0\.0\.1:\d+|chrome-extension://[a-zA-Z0-9]+|extension://[a-zA-Z0-9]+)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
