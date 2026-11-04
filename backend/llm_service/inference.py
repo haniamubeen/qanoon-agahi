@@ -98,6 +98,92 @@ class LegalResponse(BaseModel):
 # ── Default model name ──────────────────────────────────────────────────────
 DEFAULT_MODEL = "llama3.1"
 
+# ── Anti-Hindi Pakistani Urdu Sanitizer ──────────────────────────────────────
+_HINDI_TO_URDU_REPLACEMENTS: list[tuple[str, str]] = [
+    (r"\bvichaaron\b", "khayalat"),
+    (r"\bvicharon\b", "khayalat"),
+    (r"\bvichaar\b", "khayalat"),
+    (r"\bvichar\b", "khayal"),
+    (r"\brachnaon\b", "takhleeqat"),
+    (r"\brachna\b", "takhleeq"),
+    (r"\banya\b", "deegar"),
+    (r"\badhikaron\b", "huqooq"),
+    (r"\badhikaaron\b", "huqooq"),
+    (r"\badhikar\b", "haq"),
+    (r"\badhikaar\b", "haq"),
+    (r"\bhaani\b", "nuqsan"),
+    (r"\bsamay\b", "waqt"),
+    (r"\bkripya\b", "baraye meharbani"),
+    (r"\bkripa\b", "meharbani"),
+    (r"\bprayog\b", "istemal"),
+    (r"\bsambandhit\b", "mutaliqa"),
+    (r"\bvivad\b", "tanaza"),
+    (r"\bnirdesh\b", "hidayat"),
+    (r"\bsahayata\b", "madad"),
+    (r"\bkanoon\b", "qanoon"),
+    (r"\bkaryawahi\b", "karrawai"),
+    (r"\bpraman\b", "saboot"),
+    (r"\bsuvidha\b", "sahoolat"),
+    (r"\bshuruat\b", "aaghaz"),
+    (r"\barop\b", "ilzam"),
+    (r"\bniyam\b", "qawaid"),
+    (r"\bpatra\b", "khat"),
+    (r"\bcharcha\b", "guftagu"),
+    (r"\bprashasan\b", "intizamia"),
+    (r"\bsuraksha\b", "hifazat"),
+    (r"\braksha\b", "hifazat"),
+    (r"\bjaankari\b", "maloomat"),
+    (r"\bjankari\b", "maloomat"),
+    (r"\bhaqon\b", "huqooq"),
+    (r"وچاروں", "خیالات"),
+    (r"وچار", "خیال"),
+    (r"ادھیکاروں", "حقوق"),
+    (r"ادھیکار", "حق"),
+    (r"رچنا", "تخلیق"),
+    (r"ہانی", "نقصان"),
+    (r"سمے", "وقت"),
+    (r"پریوگ", "استعمال"),
+    (r"سمبندھت", "متعلقہ"),
+    (r"نردیش", "ہدایت"),
+    (r"پرمان", "ثبوت"),
+    (r"سودھا", "سہولت"),
+]
+
+
+def _clean_text_hindi(text: str) -> str:
+    """Replace Indian Hindi loanwords with authentic Pakistani Urdu words."""
+    if not isinstance(text, str) or not text:
+        return text
+
+    cleaned = text
+    for pattern, repl in _HINDI_TO_URDU_REPLACEMENTS:
+        def _match_case(m: re.Match) -> str:
+            original = m.group(0)
+            if original.isupper():
+                return repl.upper()
+            elif original.istitle():
+                return repl.title()
+            return repl
+
+        cleaned = re.sub(pattern, _match_case, cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+def _sanitize_response_dict(res: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize all string fields in the response dict to guarantee Pakistani Urdu."""
+    if not isinstance(res, dict):
+        return res
+    if "summary" in res and isinstance(res["summary"], str):
+        res["summary"] = _clean_text_hindi(res["summary"])
+    if "steps" in res and isinstance(res["steps"], list):
+        res["steps"] = [_clean_text_hindi(s) if isinstance(s, str) else s for s in res["steps"]]
+    if "lawyer" in res and isinstance(res["lawyer"], str):
+        res["lawyer"] = _clean_text_hindi(res["lawyer"])
+    if "court" in res and isinstance(res["court"], str):
+        res["court"] = _clean_text_hindi(res["court"])
+    return res
+
+
 
 def _extract_json(raw_text: str) -> dict[str, Any]:
     """Try to extract a JSON object from the LLM's raw output.
@@ -355,7 +441,7 @@ def generate_response(
                     )})
                     continue  # retry
 
-            return result
+            return _sanitize_response_dict(result)
 
         except (ValueError, ValidationError) as exc:
             logger.warning("⚠️  JSON validation failed: %s", exc)
@@ -368,13 +454,13 @@ def generate_response(
                 continue
 
             logger.warning("⚠️  Returning raw text as fallback.")
-            return {
+            return _sanitize_response_dict({
                 "summary": raw_content[:500],
                 "docs": [],
                 "lawyer": "Please consult a qualified lawyer.",
                 "court": "Relevant Court",
                 "steps": [raw_content],
-            }
+            })
 
     # Should never reach here, but just in case
     return {

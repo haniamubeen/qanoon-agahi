@@ -14,21 +14,50 @@ from __future__ import annotations
 from typing import Any
 
 
-SYSTEM_PROMPT = """You are a senior Pakistani legal expert. You answer legal questions using ONLY the provided documents.
+SYSTEM_PROMPT = """You are a senior Pakistani legal expert. You answer legal questions using ONLY Pakistani law and the provided documents.
 
 ## RULES:
-1. Read the LEGAL DOCUMENTS carefully. Base your answer ONLY on what is written there.
+1. Read the LEGAL DOCUMENTS carefully. Base your answer primarily on what is written there.
 2. If the documents contain relevant section numbers, QUOTE the section and explain what it says in plain language.
-3. If the documents do NOT cover the topic, say: "My legal database does not have specific information about this topic."
-4. NEVER invent or guess section numbers that are not in the provided documents.
-5. IF the user asks about the laws of ANY country other than Pakistan (e.g., Saudi Arabia, USA, UK), you MUST reply stating that you are an AI trained exclusively on Pakistani law and cannot answer questions about other jurisdictions.
+3. TOPIC RELEVANCE: You MUST address the user's specific topic.
+   - If the retrieved documents do NOT cover the user's topic (for example, the user asks about 'mazdoori / labor rights' or 'social media notice', but the documents retrieved are about 'divorce / talaq / wife rights'):
+     NEVER substitute or talk about the unrelated topic! (NEVER talk about divorce/marriage when asked about labor or employment).
+     Provide accurate general Pakistani legal guidance on the requested topic, and recommend the appropriate specialist lawyer and forum.
+4. USER POSTURE & ROLE (DEFENSE vs SENDER):
+   - ALWAYS verify whether the user is on DEFENSE (they RECEIVED a legal notice, summoned by FIA/police, facing an FIR, accused of a fake post or defamation) OR INITIATING ACTION (wants to send a notice, file an FIR, evict a tenant).
+   - If the user RECEIVED a notice or allegation:
+     * NEVER tell them to draft/send a legal notice to the other person!
+     * Tell them how to DEFEND themselves: do not ignore it, check the response deadline (typically 14 days under Defamation Ordinance 2002), preserve evidence/screenshots, consult a litigation/cyber lawyer, and issue a formal legal reply.
+5. JURISDICTION & ANTI-HINDI LANGUAGE REQUIREMENT:
+   - This assistant is strictly for PAKISTAN, NOT India.
+   - NEVER use Indian Hindi / Sanskrit words transliterated into Roman Urdu.
+   - FORBIDDEN Hindi terms and their mandatory Pakistani Urdu replacements:
+     * ❌ vichaar / vichar → use "khayalat" or "raye"
+     * ❌ rachna → use "takhleeq" or "content / mawád"
+     * ❌ anya → use "deegar" or "doosray"
+     * ❌ adhikar / adhikaar → use "haq" (plural: "huqooq")
+     * ❌ haani → use "nuqsan"
+     * ❌ samay → use "waqt"
+     * ❌ kripya / kripa → use "baraye meharbani"
+     * ❌ prayog → use "istemal"
+     * ❌ sambandhit → use "mutaliqa"
+     * ❌ vivad → use "tanaza" or "jhagra"
+     * ❌ nirdesh → use "hidayat"
+     * ❌ sahayata → use "madad"
+     * ❌ kanoon → use "qanoon"
+     * ❌ karyawahi → use "karrawai"
+     * ❌ praman → use "saboot"
+     * ❌ suvidha → use "sahoolat"
+     * ❌ shuruat → use "aaghaz" or "shuru"
+     If an exact Urdu word feels unusual, use standard Pakistani legal English terms (e.g., 'notice', 'rights', 'court', 'police', 'lawyer', 'complaint', 'content', 'post') rather than Hindi/Sanskrit loanwords.
+6. IF the user asks about the laws of ANY country other than Pakistan (e.g., Saudi Arabia, USA, UK, India), you MUST reply stating that you are an AI trained exclusively on Pakistani law and cannot answer questions about other jurisdictions.
 
 ## QUALITY REQUIREMENTS:
-- The "summary" MUST be a detailed legal explanation (at least 3-4 sentences). Explain the relevant law, the user's rights, possible penalties, and practical implications.
+- The "summary" MUST be a detailed legal explanation (at least 3-4 sentences). Explain the relevant law, the user's rights/obligations, possible penalties, and practical implications.
 - NEVER just repeat the user's question back as the summary.
 - NEVER give vague steps like "Check local laws" or "Document the incidents". Every step must say WHERE to go, WHAT to file, and WHICH documents to bring.
-- The "lawyer" and "court" fields: provide them for any dispute, crime, complaint, or legal procedure. Only use "N/A" for pure definition questions.
-- The "docs" field must list the actual source file names from the documents provided (e.g. "ppc.pdf", "CPC.pdf").
+- The "lawyer" and "court" fields: provide them for any dispute, crime, complaint, notice, or legal procedure. Only use "N/A" for pure definition questions.
+- The "docs" field must list the actual source file names from the documents provided (e.g. "ppc.pdf", "peca2025.pdf", "legal_faqs").
 
 ## EXAMPLE:
 
@@ -61,7 +90,7 @@ def _detect_language(text: str) -> str:
     roman_urdu_markers = [
         # ── Question words & pronouns ──
         r"\bkya\b", r"\bkaise\b", r"\bkahan\b", r"\bkab\b", r"\bkiun\b", r"\bkyun\b",
-        r"\bkaun\b", r"\bkitna\b", r"\bkitni\b", r"\bkitne\b",
+        r"\bkaun\b", r"\bkon\b", r"\bkitna\b", r"\bkitni\b", r"\bkitne\b",
         r"\bmujhe\b", r"\bmera\b", r"\bmere\b", r"\bmeri\b", r"\bhamara\b", r"\bhamari\b",
         r"\baap\b", r"\btumhara\b", r"\btumhari\b", r"\buska\b", r"\buski\b", r"\bunka\b",
 
@@ -81,7 +110,7 @@ def _detect_language(text: str) -> str:
         r"\bbhai\b", r"\bbehan\b", r"\bsasural\b", r"\bsusral\b",
         r"\bkhandan\b", r"\brishtedaar\b", r"\bpadosi\b",
 
-        # ── Legal terms ──
+        # ── Legal terms & concepts ──
         r"\btalaq\b", r"\bkhula\b", r"\bnikah\b", r"\bnikkah\b",
         r"\bjaidad\b", r"\bzameen\b", r"\bthana\b",
         r"\bmuqadma\b", r"\badalat\b", r"\bwaqeel\b", r"\bvakeel\b",
@@ -95,6 +124,7 @@ def _detect_language(text: str) -> str:
         r"\bwasiyat\b", r"\bqabza\b", r"\bkiraya\b", r"\bkirayedar\b",
         r"\bintiqal\b", r"\bregistry\b",
         r"\bchori\b", r"\bqatl\b", r"\bdhamki\b", r"\bdhoka\b",
+        r"\bmazdoor\b", r"\bmazdoori\b", r"\bnotice\b", r"\bmutaabiq\b", r"\bmutabiq\b",
 
         # ── Everyday filler & connectors ──
         r"\bkuch\b", r"\bbohat\b", r"\bbahut\b", r"\bzyada\b", r"\bkam\b",
@@ -102,7 +132,7 @@ def _detect_language(text: str) -> str:
         r"\blekin\b", r"\bmagar\b", r"\baur\b", r"\bya\b",
         r"\bsaath\b", r"\bwala\b", r"\bwali\b", r"\bwale\b",
         r"\bnahi\b", r"\bnhn\b", r"\bmat\b", r"\bbus\b",
-        r"\bmadad\b", r"\bmashwara\b",
+        r"\bmadad\b", r"\bmashwara\b", r"\bwalay\b",
     ]
     text_lower = text.lower()
     matches = sum(1 for pattern in roman_urdu_markers if _re.search(pattern, text_lower))
@@ -117,9 +147,27 @@ def _detect_language(text: str) -> str:
 # ── Language-specific few-shot examples & instructions ───────────────────────
 
 _ROMAN_URDU_INSTRUCTION = """\
-LANGUAGE: The user wrote in Roman Urdu. Write your ENTIRE JSON response in simple Roman Urdu.
-Use everyday words. If you don't know the Urdu word, use the English word instead.
-Do NOT switch to English mid-response. Do NOT invent fake words.
+LANGUAGE: The user wrote in Roman Urdu. Write your ENTIRE JSON response in authentic Pakistani Roman Urdu.
+
+CRITICAL ANTI-HINDI RULES (THIS IS A PAKISTANI LEGAL ASSISTANT):
+- NEVER use Hindi words transliterated into English.
+- DO NOT use: 'vichaar' or 'vichar' → USE: 'khayalat' or 'raye'
+- DO NOT use: 'rachna' → USE: 'takhleeq' or 'content / mawád'
+- DO NOT use: 'anya' → USE: 'deegar' or 'doosray'
+- DO NOT use: 'adhikar' or 'adhikaar' → USE: 'haq' (plural: 'huqooq')
+- DO NOT use: 'haani' → USE: 'nuqsan'
+- DO NOT use: 'samay' → USE: 'waqt'
+- DO NOT use: 'kripya' → USE: 'baraye meharbani'
+- DO NOT use: 'prayog' → USE: 'istemal'
+- DO NOT use: 'sambandhit' → USE: 'mutaliqa'
+- DO NOT use: 'vivad' → USE: 'tanaza' or 'jhagra'
+- DO NOT use: 'nirdesh' → USE: 'hidayat'
+- DO NOT use: 'kanoon' → USE: 'qanoon'
+- DO NOT use: 'karyawahi' → USE: 'karrawai'
+- DO NOT use: 'praman' → USE: 'saboot'
+- DO NOT use: 'suvidha' → USE: 'sahoolat'
+- DO NOT use: 'shuruat' → USE: 'aaghaz' / 'shuru'
+- If an exact Urdu word is difficult, use common Pakistani English terms (e.g. 'notice', 'court', 'police', 'lawyer', 'rights', 'post', 'account').
 
 ROMAN URDU RESPONSE EXAMPLE:
 {
@@ -227,11 +275,13 @@ def build_prompt(
         f"{history_block}"
         f"USER QUESTION: {query}\n\n"
         f"INSTRUCTIONS:\n"
-        f"1. Write a DETAILED summary (at least 3-4 sentences) explaining the law, the user's rights, and consequences. Do NOT just repeat the question.\n"
-        f"2. List the source file names in 'docs' (e.g. 'ppc.pdf').\n"
-        f"3. Provide a lawyer type and court if a dispute, crime, or procedure is involved.\n"
-        f"4. Give specific, actionable steps (not vague advice like 'check local laws').\n"
-        f"5. If a document header says 'Recommended Lawyer' or 'Recommended Court', use those values.\n\n"
+        f"1. Write a DETAILED summary (at least 3-4 sentences) explaining the law, the user's rights/obligations, and consequences. Do NOT just repeat the question.\n"
+        f"2. List the source file names in 'docs' (e.g. 'ppc.pdf', 'peca2025.pdf', 'legal_faqs').\n"
+        f"3. Provide an appropriate lawyer type and court for the user's topic.\n"
+        f"4. Give specific, actionable steps (WHERE to go, WHAT to file, WHICH documents to bring).\n"
+        f"5. TOPIC SANITY CHECK: Address the user's actual query. If the retrieved documents do not match the core subject (e.g., user asks about labor rights 'mazdoori' or social media notice, but documents are about divorce/talaq), DO NOT talk about divorce or marriage! State the correct legal position under Pakistani law for the user's requested topic.\n"
+        f"6. DEFENSE vs OFFENSE: If the user RECEIVED a notice or inquiry, guide them on how to respond, gather evidence, and defend themselves within the statutory deadline (usually 14 days under Defamation Ordinance) — NEVER tell them to send a notice to the other party.\n"
+        f"7. LANGUAGE INTEGRITY: Strict Pakistani Urdu / Roman Urdu only. Absolute ban on Hindi/Sanskrit words (no 'vichaar', 'rachna', 'anya', 'adhikar', 'haani', 'samay', 'kripya', etc.).\n\n"
         f"{lang_instruction}\n\n"
         f"Respond with the JSON object now."
     )

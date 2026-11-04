@@ -1572,5 +1572,66 @@
     "required_documents": [],
     "lawyer_type": "Criminal Lawyer",
     "court": "Sessions Court"
+  },
+  {
+    "id": "FAQ-086",
+    "question_en": "What are the fundamental rights and protections of laborers and workers in Pakistan (Mazdoori ke Huqooq)?",
+    "question_ur": "مزدوری کے حقوق کیا ہیں؟ پاکستان میں مزدوروں اور محنت کشوں کے قانونی حقوق کیا ہیں؟",
+    "answer": "Under Pakistani Labour Laws and the Constitution of Pakistan, laborers, factory workers, and commercial employees have vital legal protections: (1) MINIMUM WAGE: Every worker is entitled to the official statutory minimum wage determined by the government, payable in full on time (under the Payment of Wages Act 1936). (2) WORKING HOURS & OVERTIME: Standard work hours are capped at 8 hours a day and 48 hours a week under the Factories Act 1934 and Standing Orders Ordinance 1968. Any work beyond this must be paid as overtime at double the ordinary wage rate. (3) REST & LEAVE: Workers are entitled to a mandatory weekly rest day (Sunday/fixed day), 14 days annual paid leaves, 10 days casual leave, and 16 days medical leave with pay. (4) JOB SECURITY & APPOINTMENT LETTER: Under Standing Order 2-A, employers must provide a written appointment letter specifying terms and wages. Termination requires one month written notice or one month wage in lieu under Standing Order 12. Unlawful termination can be challenged in the Labour Court. (5) EOBI & SOCIAL SECURITY: Mandatory employer registration with EOBI for pension and Provincial Employees Social Security Institutions (PESSI/SESSI) for free medical care and disability compensation. (6) BAN ON CHILD & FORCED LABOUR: Articles 11 and 37 of the Constitution strictly prohibit slavery, forced labour, and employment of children under 14 in factories. Any violation can be filed before the Labour Court, Payment of Wages Authority, or Provincial Labour Directorate.",
+    "legal_domain": "employment",
+    "related_laws": [
+      "Industrial and Commercial Employment (Standing Orders) Ordinance 1968",
+      "Factories Act 1934",
+      "Payment of Wages Act 1936",
+      "Constitution of Pakistan - Articles 11, 17, 37, 38",
+      "Minimum Wages Ordinance 1961"
+    ],
+    "required_documents": [
+      "CNIC",
+      "Employment Contract / Appointment Letter",
+      "Salary Slips / Bank Statement",
+      "Attendance / Overtime Log",
+      "EOBI or Social Security Card"
+    ],
+    "lawyer_type": "Labour / Employment Lawyer",
+    "court": "Labour Court / Payment of Wages Authority"
+  },
+  {
+    "id": "FAQ-087",
+    "question_en": "What should I do if I received a legal notice or cyber notice for posting something fake or defamatory on social media?",
+    "question_ur": "اگر مجھے سوشل میڈیا پر جعلی پوسٹ لگانے یا ہتک عزت کی وجہ سے قانونی نوٹس موصول ہوا ہو تو کیا کروں؟",
+    "answer": "If you have received a legal notice alleging a fake post, misinformation, or defamation on social media: (1) DO NOT IGNORE IT: Ignoring a legal notice allows the complainant to file a formal defamation lawsuit or report to the FIA Cyber Crime Wing under PECA. Silence can be argued against you in court. (2) NOTE THE DEADLINE: Legal notices under the Defamation Ordinance 2002 typically prescribe a 14-day statutory deadline to respond. (3) PRESERVE EVIDENCE & DO NOT DESTROY DATA: Take full screenshots with dates, URLs, timestamps, and comments. Preserve your conversation logs. Do not tamper with device evidence. (4) CONSULT A DEFENSE LAWYER IMMEDIATELY: Contact a Civil Litigation or Cyber Crime Lawyer to evaluate the claims. (5) ISSUE A FORMAL LEGAL REPLY: Your lawyer will draft and serve a formal reply (Reply to Legal Notice) refuting false accusations, asserting defenses like fair comment, lack of malice, or public interest, or proposing an amicable out-of-court settlement/clarification. If summoned by FIA Cyber Crime, appear with legal counsel to record your statement.",
+    "legal_domain": "cybercrime",
+    "related_laws": [
+      "Defamation Ordinance 2002 - Section 8",
+      "Prevention of Electronic Crimes Act (PECA) 2016 - Section 20",
+      "Code of Civil Procedure 1908"
+    ],
+    "required_documents": [
+      "Received Legal Notice (Original & Envelope with date stamp)",
+      "CNIC",
+      "Screenshots of post, URL, and comments",
+      "Proof supporting your stance or clarification"
+    ],
+    "lawyer_type": "Cyber Crime / Civil Litigation Lawyer",
+    "court": "District Court / Sessions Court / FIA Cyber Crime Wing"
+  },
+  {
+    "id": "FAQ-088",
+    "question_en": "What freedoms and rights are protected on social media under Pakistani law, and what are the restrictions under the Social Media / PECA Act?",
+    "question_ur": "سوشل میڈیا ایکٹ اور پاکستانی قانون کے تحت اظہار رائے کی کونسی آزادیاں اور حدود ہیں؟",
+    "answer": "Under Article 19 of the Constitution of Pakistan, every citizen has the fundamental right to freedom of speech and expression, which applies equally to online spaces and social media platforms. (1) ALLOWED FREEDOMS: You have the legal right to express opinions, share creative and intellectual works (takhleeqat), engage in peaceful criticism, share news, and conduct lawful online communication. (2) CONSTITUTIONAL RESTRICTIONS: Article 19 subjects this freedom to reasonable restrictions in the interest of the glory of Islam, integrity, security or defense of Pakistan, public order, and decency/morality. (3) CRIMINAL OFFENSES UNDER PECA 2016: The Prevention of Electronic Crimes Act prohibits online defamation with intent to harm reputation (Section 20), hate speech inciting violence (Section 11), cyberstalking / harassment (Section 24), spoofing/fake accounts (Section 16), and glorification of terrorism (Section 9). Citizens facing unlawful censorship, arbitrary account suspension, or unlawful harassment can approach the High Court via a Constitutional Writ Petition under Article 199 or file a grievance with the FIA Cyber Crime Wing.",
+    "legal_domain": "cybercrime",
+    "related_laws": [
+      "Constitution of Pakistan - Article 19 & Article 199",
+      "Prevention of Electronic Crimes Act (PECA) 2016"
+    ],
+    "required_documents": [
+      "CNIC",
+      "URLs / Screenshots of content",
+      "Notice or correspondence records"
+    ],
+    "lawyer_type": "Cyber Crime / Constitutional Lawyer",
+    "court": "High Court / Sessions Court (Cyber Court)"
   }
 ]

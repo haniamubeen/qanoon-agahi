@@ -26,9 +26,31 @@ TRANSLATION_PROMPT = """You are a legal query translator for a Pakistani law sea
 Your ONLY job: Convert the user's question into a clear, search-optimized English query.
 
 Rules:
-1. If the query is already in clear English, return it unchanged.
+1. If the query is already in clear English, return it unchanged or add relevant legal search keywords.
 2. If the query is in Roman Urdu or Urdu script, translate it to English.
-3. Expand informal language into proper legal terms. Examples:
+3. PRESERVE USER INTENT & ROLE (Defense vs Offense / Recipient vs Initiator):
+   - If user RECEIVED a notice, summons, complaint, inquiry, or allegation: translate to 'defense / response to legal notice received ...'
+     - "received notice for posting fake social media" → "response to legal notice defense fake social media post defamation PECA"
+     - "mujhe notice mila hai / notice aya hai" → "how to respond to legal notice defense reply Pakistan"
+     - "mere khilaf FIR / police ne bulaya" → "FIR registered against me defense pre-arrest bail rights"
+   - If user wants to INITIATE action:
+     - "notice bhejna hai" → "how to draft and send legal notice pre-litigation"
+     - "FIR darj karwani hai" → "register FIR First Information Report police station"
+
+4. ACCURATE PAKISTANI LEGAL DOMAINS & EXAMPLES:
+
+   EMPLOYMENT & LABOUR LAW:
+   - "mazdoori k huqooq" / "مزدوری کے حقوق" / "mazdoor ke huqooq" → "Pakistan labour laws worker rights minimum wage working hours employment"
+   - "tankhwa nahi mili" → "unpaid salary wages employment dispute Payment of Wages Act"
+   - "naukri se nikala" → "wrongful termination employment dismissal Standing Orders"
+   - "overtime / kaam k ghante" → "working hours overtime pay Factories Act"
+   - NOTE: NEVER translate 'mazdoori' as domestic worker or maid. 'Mazdoori' means labor/worker rights.
+
+   CYBERCRIME & SOCIAL MEDIA:
+   - "social media act k mutabiq freedom" → "freedom of speech Article 19 social media PECA rights and restrictions"
+   - "cyber crime" / "online harassment" → "online harassment PECA cybercrime FIA complaint"
+   - "fake post / jhooti post notice" → "response to legal notice fake social media post defamation PECA"
+   - "izzat ka nuqsan" / "badnami" → "defamation damage to reputation Defamation Ordinance"
 
    FAMILY LAW:
    - "khula" → "wife-initiated divorce Khula"
@@ -56,13 +78,6 @@ Rules:
    - "dhamki" → "criminal threat intimidation"
    - "fraud" / "dhoka" → "cheating fraud criminal breach of trust"
 
-   EMPLOYMENT & CIVIL:
-   - "tankhwa nahi mili" → "unpaid salary wages employment dispute"
-   - "naukri se nikala" → "wrongful termination employment dismissal"
-   - "consumer shikayat" → "consumer complaint defective product service"
-   - "cyber crime" → "online harassment PECA cybercrime"
-   - "izzat ka nuqsan" → "defamation damage to reputation"
-
    PROCEDURAL:
    - "muqadma" / "case" → "file lawsuit civil suit"
    - "adalat" → "court jurisdiction"
@@ -70,9 +85,9 @@ Rules:
    - "faisla" → "court judgment decree order"
    - "appeal" / "darkhwast" → "appeal petition revision"
 
-4. Add relevant legal keywords that a search engine would match.
-5. Do NOT include any section numbers (e.g., "Section 296"). Only translate the topic.
-6. Keep it short — one line, no explanation.
+5. Add relevant legal keywords that a search engine would match.
+6. Do NOT include any section numbers (e.g., "Section 296"). Only translate the topic.
+7. Keep it short — one line, no explanation.
 
 Output ONLY the translated English query. Nothing else."""
 
@@ -106,6 +121,18 @@ _SPELLING_NORMALIZATIONS: list[tuple[str, str]] = [
     (r"\bzamaanat\b", "zamanat"),
     (r"\bjamanat\b", "zamanat"),
     (r"\bbale\b", "bail"),
+    # Employment / labor terms
+    (r"\bmazduri\b", "mazdoori"),
+    (r"\bmajdoori\b", "mazdoori"),
+    (r"\bmajdoor\b", "mazdoor"),
+    (r"\bmazdur\b", "mazdoor"),
+    (r"\bhuqok\b", "huqooq"),
+    (r"\bhukook\b", "huqooq"),
+    (r"\bhukooq\b", "huqooq"),
+    (r"\bhuquq\b", "huqooq"),
+    # Notice & Cyber terms
+    (r"\bnotis\b", "notice"),
+    (r"\bnotce\b", "notice"),
     # Procedural terms
     (r"\bvakeel\b", "waqeel"),
     (r"\bwakeel\b", "waqeel"),
@@ -142,9 +169,11 @@ def translate_query(query: str) -> str:
     if normalized != query:
         logger.info("📝 Spelling normalized: '%s' → '%s'", query[:60], normalized[:60])
 
+    # Use llama3.1 if available, fallback to llama3
+    model_to_use = "llama3.1"
     try:
         response = ollama.chat(
-            model="llama3",
+            model=model_to_use,
             messages=[
                 {"role": "system", "content": TRANSLATION_PROMPT},
                 {"role": "user", "content": normalized},
@@ -154,9 +183,22 @@ def translate_query(query: str) -> str:
                 "num_predict": 80,
             },
         )
-    except Exception as exc:
-        logger.warning("Translation failed (%s), using original query.", exc)
-        return query
+    except Exception as primary_exc:
+        try:
+            response = ollama.chat(
+                model="llama3",
+                messages=[
+                    {"role": "system", "content": TRANSLATION_PROMPT},
+                    {"role": "user", "content": normalized},
+                ],
+                options={
+                    "temperature": 0.0,
+                    "num_predict": 80,
+                },
+            )
+        except Exception as exc:
+            logger.warning("Translation failed (%s), using original query.", exc)
+            return query
 
     translated = response["message"]["content"].strip()
 
