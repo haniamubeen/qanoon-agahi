@@ -48,6 +48,24 @@ if %errorlevel% neq 0 (
     echo [WARNING] Some dependencies failed to install. Please check errors above.
 )
 
+echo Checking and downloading missing local + Ollama models...
+python download_model.py
+if %errorlevel% neq 0 (
+    echo [WARNING] One or more models could not be downloaded automatically.
+    echo           You can re-run later: cd backend ^&^& venv\Scripts\activate ^&^& python download_model.py
+)
+
+echo Checking vector database (ChromaDB)...
+if not exist "db\chroma_store\chroma.sqlite3" (
+    echo Vector database not found. Ingesting Pakistani legal corpus...
+    python -m ingestion.ingest
+    if %errorlevel% neq 0 (
+        echo [WARNING] Ingestion failed. Re-run later with: python -m ingestion.ingest
+    )
+) else (
+    echo Vector database already exists. Skipping ingestion.
+)
+
 echo Initializing database tables and default admin account...
 python seed.py
 
@@ -81,7 +99,7 @@ if %errorlevel% neq 0 (
 :: ----------------------------------------------------------
 echo.
 echo ========================================================
-echo         🎉 Setup Completed Successfully! 🎉
+echo          Setup Completed Successfully!
 echo ========================================================
 echo.
 echo To run the project:

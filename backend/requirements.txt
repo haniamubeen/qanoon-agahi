@@ -44,5 +44,9 @@ aiosqlite>=0.20.0
 passlib[bcrypt]>=1.7.4
 python-jose[cryptography]>=3.3.0
 
-# Text-to-Speech (Phase 10 – Microsoft Neural TTS)
+# Text-to-Speech (Offline-First: Kokoro-82M + Orpheus-Urdu/SNAC + optional Edge-TTS)
+scipy>=1.11.0
+kokoro-onnx>=0.4.7
+snac>=1.2.1
+huggingface-hub>=0.23.0
 edge-tts>=7.3.1
