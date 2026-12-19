@@ -103,7 +103,7 @@ try:
 except Exception:
     import os as _os
     DEFAULT_MODEL = _os.getenv("LLM_MODEL", "gemma4:e4b")
-    _DEFAULT_NUM_CTX = int(_os.getenv("LLM_NUM_CTX", "4096"))
+    _DEFAULT_NUM_CTX = int(_os.getenv("LLM_NUM_CTX", "8192"))
 
 # ── Anti-Hindi Pakistani Urdu Sanitizer ──────────────────────────────────────
 _HINDI_TO_URDU_REPLACEMENTS: list[tuple[str, str]] = [
@@ -408,7 +408,7 @@ def generate_response(
                 "format": response_schema,
                 "options": {
                     "temperature": 0.0,
-                    "num_predict": 4096,
+                    "num_predict": 1536,
                     "num_ctx": _DEFAULT_NUM_CTX,
                 },
             }
@@ -416,6 +416,9 @@ def generate_response(
                 chat_kwargs["think"] = False
             response = ollama.chat(**chat_kwargs)
         except Exception as exc:
+            err_msg = str(exc)
+            if "context length" in err_msg.lower():
+                raise RuntimeError(f"Prompt exceeded Ollama context length ({_DEFAULT_NUM_CTX}): {err_msg}") from exc
             raise RuntimeError(
                 f"Failed to connect to Ollama. Is it running? Error: {exc}"
             ) from exc

@@ -55,8 +55,8 @@ class Config:
     LLM_MODEL: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gemma4:e4b"))
     """Default local Ollama model for guardrails, translation, and generation."""
 
-    LLM_NUM_CTX: int = field(default_factory=lambda: int(os.getenv("LLM_NUM_CTX", "4096")))
-    """Context window sized to keep inference comfortably within 6 GB VRAM."""
+    LLM_NUM_CTX: int = field(default_factory=lambda: int(os.getenv("LLM_NUM_CTX", "8192")))
+    """Context window sized for RAG chunks + instructions while staying efficient on 6 GB VRAM."""
 
     # ── Helpers ───────────────────────────────────────────────────────────────
     def ensure_dirs(self) -> None:

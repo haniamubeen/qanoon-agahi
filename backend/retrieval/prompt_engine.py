@@ -206,11 +206,16 @@ def build_prompt(
     else:
         lang_instruction = _ENGLISH_INSTRUCTION
 
-    # Format retrieved documents
+    # Format retrieved documents with safety caps so prompts never overflow num_ctx
+    MAX_CHUNK_CHARS = 1800
+    MAX_CONTEXT_CHARS = 8500
     context_parts: list[str] = []
+    total_chars = 0
     for i, doc in enumerate(retrieved_docs, start=1):
         source = doc.get("source", "Unknown")
-        text = doc.get("text", "")
+        text = (doc.get("text", "") or "").strip()
+        if len(text) > MAX_CHUNK_CHARS:
+            text = text[:MAX_CHUNK_CHARS].rstrip() + "…"
         metadata = doc.get("metadata", {})
         doc_type = metadata.get("type", "document")
         domain = metadata.get("legal_domain", "")
@@ -228,7 +233,11 @@ def build_prompt(
         if court:
             header += f" | Recommended Court: {court}"
 
-        context_parts.append(f"{header}\n{text}")
+        block = f"{header}\n{text}"
+        if total_chars + len(block) > MAX_CONTEXT_CHARS and context_parts:
+            break
+        context_parts.append(block)
+        total_chars += len(block)
 
     context_block = "\n\n---\n\n".join(context_parts)
 
