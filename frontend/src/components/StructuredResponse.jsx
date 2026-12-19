@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { FileText, Scale, MapPin, ListChecks, Bot, Volume2, VolumeX, ChevronDown, Settings2, Loader2 } from 'lucide-react';
-import { apiTTSSpeak, apiTTSVoices } from '../api';
+import { apiTTSPrepare, apiTTSSpeak, apiTTSVoices } from '../api';
 
 function Section({ icon: Icon, iconColor, title, children, isRTL }) {
   return (
@@ -15,12 +15,15 @@ function Section({ icon: Icon, iconColor, title, children, isRTL }) {
 }
 
 
-// ── TTS Hook (Hybrid: Backend Neural Edge-TTS with Browser Native Fallback) ──
+// ── TTS Hook (100% Offline Kokoro + Orpheus-Urdu, chunked prefetch playback) ──
 function useSpeech() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [progress, setProgress] = useState('');
   const audioRef = useRef(null);
   const blobUrlRef = useRef(null);
+  const abortRef = useRef(null);
+  const sessionIdRef = useRef(0);
 
   const [voices, setVoices] = useState([]);
   const [selectedVoice, setSelectedVoice] = useState(() => {
@@ -37,8 +40,13 @@ function useSpeech() {
       .catch(() => {}); // Silently fail if backend not available
   }, []);
 
-  // Stop all playback immediately
+  // Stop all playback and cancel in-flight fetches immediately
   const stop = useCallback(() => {
+    sessionIdRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -53,6 +61,7 @@ function useSpeech() {
     }
     setIsPlaying(false);
     setIsLoading(false);
+    setProgress('');
   }, []);
 
   // Cleanup on unmount
@@ -145,45 +154,79 @@ function useSpeech() {
 
   const speak = useCallback(async (text, language) => {
     stop();
+    const mySession = sessionIdRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsLoading(true);
+    setProgress('1/…');
 
     // If user explicitly chose device voice
     if (selectedVoice === 'browser_native') {
       return await speakNative(text, language, rate);
     }
 
-    // Try Neural TTS from backend
-    try {
-      console.log('[TTS] Requesting neural audio...', { language, voice: selectedVoice || 'auto', rate });
-      const blob = await apiTTSSpeak(text, language, selectedVoice || null, rate);
-
-      if (!blob || blob.size === 0) {
-        throw new Error('Received empty audio from backend');
+    const playBlob = (blob) => new Promise((resolve, reject) => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
       }
-
       const url = URL.createObjectURL(blob);
       blobUrlRef.current = url;
-
       const audio = new Audio(url);
       audioRef.current = audio;
+      audio.onended = () => resolve();
+      audio.onerror = (e) => reject(e);
+      audio.play().catch(reject);
+    });
 
-      audio.onended = () => {
-        setIsPlaying(false);
-        setIsLoading(false);
-      };
-      audio.onerror = (e) => {
-        console.error('[TTS] Audio playback error:', e);
-        setIsPlaying(false);
-        setIsLoading(false);
-      };
+    // Offline chunked synthesis: prepare once (single transliteration), play chunk 1 ASAP, prefetch next
+    try {
+      const prepared = await apiTTSPrepare(text, language, selectedVoice || null, controller.signal);
+      if (sessionIdRef.current !== mySession) return { fallback: false };
 
-      await audio.play();
-      setIsPlaying(true);
-      setIsLoading(false);
-      console.log('[TTS] Neural playback started');
+      const chunks = (prepared.chunks && prepared.chunks.length > 0) ? prepared.chunks : [text];
+      const targetVoice = prepared.voice || selectedVoice || null;
+      const targetLang = prepared.language || language;
+
+      const fetchChunk = (idx) =>
+        apiTTSSpeak(chunks[idx], targetLang, targetVoice, rate, {
+          skipTranslit: true,
+          signal: controller.signal,
+        });
+
+      let nextPromise = fetchChunk(0);
+
+      for (let i = 0; i < chunks.length; i++) {
+        if (sessionIdRef.current !== mySession) return { fallback: false };
+
+        setProgress(`${i + 1}/${chunks.length}`);
+        if (i === 0) setIsLoading(true);
+
+        const blob = await nextPromise;
+        if (sessionIdRef.current !== mySession) return { fallback: false };
+        if (!blob || blob.size === 0) throw new Error('Received empty audio from backend');
+
+        // Start generating chunk i+1 while chunk i plays
+        if (i + 1 < chunks.length) {
+          nextPromise = fetchChunk(i + 1);
+        }
+
+        setIsLoading(false);
+        setIsPlaying(true);
+        await playBlob(blob);
+      }
+
+      if (sessionIdRef.current === mySession) {
+        stop();
+      }
       return { fallback: false };
     } catch (neuralErr) {
-      console.warn('[TTS] Neural TTS failed, activating browser-native fallback:', neuralErr);
+      if (neuralErr && neuralErr.name === 'AbortError') {
+        return { fallback: false };
+      }
+      if (sessionIdRef.current !== mySession) {
+        return { fallback: false };
+      }
+      console.warn('[TTS] Local TTS failed, activating browser-native fallback:', neuralErr);
       try {
         const res = await speakNative(text, language, rate);
         return res;
@@ -195,7 +238,7 @@ function useSpeech() {
     }
   }, [selectedVoice, rate, speakNative, stop]);
 
-  return { isPlaying, isLoading, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate };
+  return { isPlaying, isLoading, progress, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate };
 }
 
 
@@ -245,7 +288,7 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           Voice Settings
         </h4>
         <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
-          100% Offline Local TTS · Kokoro + Orpheus Urdu
+          Offline-first TTS · Kokoro + Orpheus · Optional Online Urdu
         </p>
       </div>
 
@@ -317,7 +360,16 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-dark-card'
                 }`}
               >
-                <span className="block truncate">{voice.display_name || voice.name}</span>
+                <span className="flex items-center justify-between gap-2">
+                  <span className="truncate">{voice.display_name || voice.name}</span>
+                  <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold flex-shrink-0 ${
+                    voice.offline === false
+                      ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
+                      : 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
+                  }`}>
+                    {voice.offline === false ? 'Online' : 'Offline'}
+                  </span>
+                </span>
                 <span className="text-[10px] text-slate-400 dark:text-dark-muted">
                   {voice.language} · {voice.gender}
                 </span>
@@ -356,7 +408,7 @@ export default function StructuredResponse({ data }) {
   const showCourt = court && court !== 'N/A' && court !== 'None';
 
   // TTS
-  const { isPlaying, isLoading, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate } = useSpeech();
+  const { isPlaying, isLoading, progress, speak, stop, voices, selectedVoice, selectVoice, rate, changeRate } = useSpeech();
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
   const settingsRef = useRef(null);
 
@@ -385,15 +437,35 @@ export default function StructuredResponse({ data }) {
     setTtsError(null);
     setTtsNotice(null);
 
-    // Build full readable text
+    // Build full readable text using language-appropriate labels
     let fullText = summary;
-    if (showLawyer) fullText += `. Recommended lawyer type: ${lawyerType}.`;
-    if (showCourt) fullText += ` Appropriate court: ${court}.`;
-    if (steps.length > 0) {
-      fullText += ' Next steps: ';
-      steps.forEach((step, i) => {
-        fullText += `Step ${i + 1}: ${step}. `;
-      });
+    if (isRTL) {
+      if (showLawyer) fullText += `۔ تجویز کردہ وکیل: ${lawyerType}۔`;
+      if (showCourt) fullText += ` متعلقہ عدالت: ${court}۔`;
+      if (steps.length > 0) {
+        fullText += ' اگلے اقدامات: ';
+        steps.forEach((step, i) => {
+          fullText += `مرحلہ ${i + 1}: ${step}۔ `;
+        });
+      }
+    } else if (isRomanUrdu) {
+      if (showLawyer) fullText += `. Tajweez karda waqeel: ${lawyerType}.`;
+      if (showCourt) fullText += ` Mutaliqa adalat: ${court}.`;
+      if (steps.length > 0) {
+        fullText += ' Aglay iqdamat: ';
+        steps.forEach((step, i) => {
+          fullText += `Marhala ${i + 1}: ${step}. `;
+        });
+      }
+    } else {
+      if (showLawyer) fullText += `. Recommended lawyer type: ${lawyerType}.`;
+      if (showCourt) fullText += ` Appropriate court: ${court}.`;
+      if (steps.length > 0) {
+        fullText += ' Next steps: ';
+        steps.forEach((step, i) => {
+          fullText += `Step ${i + 1}: ${step}. `;
+        });
+      }
     }
 
     try {
@@ -443,26 +515,25 @@ export default function StructuredResponse({ data }) {
           {/* Listen / Stop button */}
           <button
             onClick={handleListen}
-            disabled={isLoading}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all duration-200
               ${isPlaying
                 ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 ring-1 ring-red-200 dark:ring-red-800/50'
                 : isLoading
-                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 ring-1 ring-amber-200 dark:ring-amber-800/50 cursor-wait'
+                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 ring-1 ring-amber-200 dark:ring-amber-800/50 hover:bg-amber-200'
                   : 'bg-accent-50 dark:bg-accent-900/20 text-accent-700 dark:text-accent-400 hover:bg-accent-100 dark:hover:bg-accent-900/40 ring-1 ring-accent-200 dark:ring-accent-800/50'
               }
               hover:shadow-sm active:scale-95`}
-            title={isPlaying ? 'Stop' : isLoading ? 'Generating audio...' : 'Listen to response'}
+            title={isPlaying ? 'Stop' : isLoading ? 'Cancel audio generation' : 'Listen to response'}
           >
             {isPlaying ? (
               <>
                 <VolumeX size={13} />
-                <span>Stop</span>
+                <span>Stop {progress ? `(${progress})` : ''}</span>
               </>
             ) : isLoading ? (
               <>
                 <Loader2 size={13} className="animate-spin" />
-                <span>Loading…</span>
+                <span>Cancel {progress ? `(${progress})` : '…'}</span>
               </>
             ) : (
               <>

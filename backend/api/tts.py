@@ -1,10 +1,13 @@
 """
-tts.py – 100% Offline Local Text-to-Speech API for Qanoon Agahi.
+tts.py – Offline-First Text-to-Speech API for Qanoon Agahi.
 
-Engines (zero cloud calls, 100% air-gapped):
+Default engines (100% offline / air-gapped, zero cloud calls):
   - English:     Kokoro-82M ONNX (CPU-only, ~4x faster than real-time, natural voices)
-  - Urdu script: Orpheus-Urdu-TTS-Zia-Mohyeddin (GGUF via Ollama) + local SNAC 24 kHz decoder (CPU)
+  - Urdu script: Orpheus-Urdu-TTS-Zia-Mohyeddin (GGUF via Ollama, tuned calmer) + local SNAC 24 kHz decoder (CPU)
   - Roman Urdu:  Transliterated locally to Urdu script via configured LLM -> Orpheus-Urdu
+
+Optional online engines (ONLY used when explicitly selected in Voice Settings):
+  - edge-ur-uzma / edge-ur-asad: Microsoft Edge neural Pakistani Urdu voices (edge-tts)
 """
 
 from __future__ import annotations
@@ -64,6 +67,25 @@ LOCAL_VOICES = {
         "language": "ur-PK",
         "gender": "Male",
         "engine": "orpheus",
+        "offline": True,
+    },
+    "edge-ur-uzma": {
+        "name": "edge-ur-uzma",
+        "display_name": "Uzma (Pakistani Urdu · Online · Natural)",
+        "language": "ur-PK",
+        "gender": "Female",
+        "engine": "edge",
+        "edge_voice": "ur-PK-UzmaNeural",
+        "offline": False,
+    },
+    "edge-ur-asad": {
+        "name": "edge-ur-asad",
+        "display_name": "Asad (Pakistani Urdu · Online · Natural)",
+        "language": "ur-PK",
+        "gender": "Male",
+        "engine": "edge",
+        "edge_voice": "ur-PK-AsadNeural",
+        "offline": False,
     },
 }
 
@@ -246,7 +268,7 @@ def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
     snac_model = _load_snac()
     sr = 24000
     pause = np.zeros(int(sr * 0.16), dtype=np.float32)
-    chunks = _chunk_text(text, max_chars=180)
+    chunks = _chunk_text(text, max_chars=140)
     if not chunks:
         raise ValueError("Text contains no speakable content.")
 
@@ -256,17 +278,18 @@ def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
 
     for chunk in chunks:
         prompt = f"<custom_token_3>{chunk}<|eot_id|><custom_token_4><custom_token_5><custom_token_1>"
+        max_tokens = min(800, max(250, len(chunk) * 9))
         payload = json.dumps({
             "model": _ORPHEUS_OLLAMA_MODEL,
             "prompt": prompt,
             "raw": True,
             "stream": False,
-            "keep_alive": "5m",
+            "keep_alive": "2m",
             "options": {
-                "temperature": 0.6,
-                "top_p": 0.9,
-                "repeat_penalty": 1.1,
-                "num_predict": 1200,
+                "temperature": 0.3,
+                "top_p": 0.85,
+                "repeat_penalty": 1.15,
+                "num_predict": max_tokens,
                 "num_ctx": 2048,
                 "stop": ["<custom_token_2>", "<|eot_id|>"],
             },
@@ -322,15 +345,106 @@ def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float) -> byt
     return _synthesize_orpheus_urdu_wav(text)
 
 
-# ── Request Model ────────────────────────────────────────────────────────────
+# ── Request Models ───────────────────────────────────────────────────────────
 class TTSRequest(BaseModel):
     text: str
     language: Optional[str] = "english"
     voice: Optional[str] = None
     rate: Optional[str] = "+0%"
+    skip_translit: Optional[bool] = False
+
+
+async def _synthesize_edge_urdu_mp3(text: str, edge_voice: str, rate_str: str | None) -> bytes:
+    """Synthesize natural Pakistani Urdu speech via optional online edge-tts."""
+    import edge_tts
+
+    safe_rate = rate_str.strip() if rate_str and _RATE_PATTERN.match(rate_str.strip()) else "+0%"
+    communicate = edge_tts.Communicate(text=text, voice=edge_voice, rate=safe_rate)
+    audio_data = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_data.extend(chunk["data"])
+    if not audio_data:
+        raise RuntimeError("Edge TTS returned empty audio.")
+    return bytes(audio_data)
+
+
+def _is_urdu_voice(voice_id: str | None) -> bool:
+    return bool(voice_id and voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] in ("orpheus", "edge"))
+
+
+def _needs_transliteration(text: str, language: str | None, requested_voice: str | None) -> bool:
+    """Return True whenever Roman Urdu text should be transliterated to Urdu script."""
+    if _URDU_SCRIPT_RE.search(text):
+        return False
+    # If user explicitly picked an English Kokoro voice, respect it
+    if requested_voice in ("kokoro-af-heart", "kokoro-bm-george"):
+        return False
+    # Always transliterate if user explicitly picked an Urdu voice
+    if _is_urdu_voice(requested_voice):
+        return True
+    if language == "roman_urdu":
+        return True
+    # Safety net: detect Roman Urdu directly from the text in case data.language was missing/wrong
+    try:
+        from retrieval.prompt_engine import _detect_language
+        if _detect_language(text) == "roman_urdu":
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _resolve_voice(text: str, language: str | None, requested_voice: str | None) -> tuple[str, bool]:
+    """Return (voice_id, has_urdu_script) for the given text & preference."""
+    has_urdu_script = bool(_URDU_SCRIPT_RE.search(text))
+    if has_urdu_script:
+        if _is_urdu_voice(requested_voice):
+            return requested_voice, True
+        return LANGUAGE_DEFAULTS.get("urdu_script", "orpheus-urdu-zia"), True
+    if requested_voice in ("kokoro-af-heart", "kokoro-bm-george"):
+        return requested_voice, False
+    return LANGUAGE_DEFAULTS.get("english", "kokoro-af-heart"), False
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
+
+@router.post("/prepare")
+async def prepare_tts(
+    request: TTSRequest,
+    current_user=Depends(get_current_user),
+):
+    """Prepare sentence chunks once (including single Roman Urdu transliteration)."""
+    if not request.text or not request.text.strip():
+        raise HTTPException(status_code=400, detail="Text cannot be empty")
+
+    text = request.text[:1500]
+    translit_failed = False
+
+    if _needs_transliteration(text, request.language, request.voice):
+        transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
+        if transliterated:
+            text = transliterated
+        else:
+            translit_failed = True
+            logger.warning("Roman Urdu transliteration returned empty; cannot speak with Urdu script voice.")
+
+    voice_id, has_urdu_script = _resolve_voice(text, request.language, request.voice)
+    if translit_failed and _is_urdu_voice(request.voice):
+        raise HTTPException(
+            status_code=503,
+            detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running and try again.",
+        )
+
+    max_chunk = 320 if (voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] == "edge") else (140 if _is_urdu_voice(voice_id) else 220)
+    chunks = _chunk_text(text, max_chars=max_chunk)[:10]
+
+    return {
+        "chunks": chunks,
+        "voice": voice_id,
+        "language": "urdu_script" if has_urdu_script else (request.language or "english"),
+    }
+
 
 @router.post("/speak")
 async def speak(
@@ -342,38 +456,45 @@ async def speak(
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
     text = request.text[:1500]
-    has_urdu_script = bool(_URDU_SCRIPT_RE.search(text))
 
     # For Roman Urdu, transliterate locally to Urdu script so Orpheus-Urdu
-    # speaks with authentic Pakistani Urdu pronunciation.
-    if (
-        not has_urdu_script
-        and request.language == "roman_urdu"
-        and request.voice not in ("kokoro-af-heart", "kokoro-bm-george")
-    ):
+    # speaks with authentic Pakistani Urdu pronunciation (unless already prepared).
+    if not request.skip_translit and _needs_transliteration(text, request.language, request.voice):
         transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
         if transliterated:
             text = transliterated
-            has_urdu_script = True
+        elif _is_urdu_voice(request.voice):
+            raise HTTPException(
+                status_code=503,
+                detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running and try again.",
+            )
 
-    # Route Urdu script to Orpheus-Urdu; English to Kokoro-82M
-    if has_urdu_script:
-        voice_id = "orpheus-urdu-zia"
-    elif request.voice in LOCAL_VOICES:
-        voice_id = request.voice
-    else:
-        voice_id = LANGUAGE_DEFAULTS.get(request.language or "english", "kokoro-af-heart")
+    voice_id, _ = _resolve_voice(text, request.language, request.voice)
 
-    # Fallback: if Roman Urdu transliteration failed and voice resolved to Orpheus, use Kokoro
-    if voice_id == "orpheus-urdu-zia" and not has_urdu_script:
-        voice_id = "kokoro-af-heart"
-
+    voice_info = LOCAL_VOICES[voice_id]
     speaking_rate = _parse_speaking_rate(request.rate)
 
     logger.info(
-        "Offline TTS request from %s: voice=%s, lang=%s, rate=%.2f, text_len=%d",
-        current_user.email, voice_id, request.language, speaking_rate, len(text),
+        "TTS request from %s: voice=%s (engine=%s, offline=%s), lang=%s, rate=%.2f, text_len=%d",
+        current_user.email, voice_id, voice_info["engine"], voice_info.get("offline", True),
+        request.language, speaking_rate, len(text),
     )
+
+    if voice_info["engine"] == "edge":
+        try:
+            mp3_bytes = await _synthesize_edge_urdu_mp3(text, voice_info["edge_voice"], request.rate)
+        except Exception as exc:
+            logger.error("Optional online Edge TTS failed: %s", exc)
+            raise HTTPException(status_code=503, detail=f"Online Urdu voice unavailable (check internet): {exc}")
+        return Response(
+            content=mp3_bytes,
+            media_type="audio/mpeg",
+            headers={
+                "Content-Disposition": "inline; filename=tts_response.mp3",
+                "Content-Length": str(len(mp3_bytes)),
+                "Accept-Ranges": "bytes",
+            },
+        )
 
     try:
         wav_bytes = await asyncio.to_thread(_synthesize_wav_bytes, text, voice_id, speaking_rate)
@@ -399,24 +520,26 @@ async def speak(
 
 @router.get("/voices")
 async def list_voices(current_user=Depends(get_current_user)):
-    """List locally available offline TTS voices (zero network calls)."""
+    """List offline-first TTS voices plus optional online Urdu voices (no network call)."""
     voices = []
     for v in LOCAL_VOICES.values():
         if v["engine"] == "kokoro":
             available = (_KOKORO_DIR / "kokoro-v1.0.onnx").exists()
-        else:
+        elif v["engine"] == "orpheus":
             available = (_SNAC_DIR / "config.json").exists()
+        else:
+            available = True
         voices.append({
             "name": v["name"],
             "display_name": v["display_name"],
             "language": v["language"],
             "gender": v["gender"],
-            "offline": True,
+            "offline": v.get("offline", True),
             "available": available,
         })
 
     return {
         "voices": voices,
         "defaults": LANGUAGE_DEFAULTS,
-        "offline": True,
+        "offline_default": True,
     }
