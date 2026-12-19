@@ -97,17 +97,31 @@ def check_nonsense(query: str) -> dict | None:
         return None
 
     try:
-        response = ollama.chat(
-            model="llama3.1",
-            messages=[
+        from config import get_config
+        _cfg = get_config()
+        model_to_use = _cfg.LLM_MODEL
+        num_ctx = _cfg.LLM_NUM_CTX
+    except Exception:
+        import os
+        model_to_use = os.getenv("LLM_MODEL", "gemma4:e4b")
+        num_ctx = int(os.getenv("LLM_NUM_CTX", "4096"))
+
+    try:
+        chat_kwargs = {
+            "model": model_to_use,
+            "messages": [
                 {"role": "system", "content": CLASSIFIER_PROMPT},
                 {"role": "user", "content": query},
             ],
-            options={
+            "options": {
                 "temperature": 0.0,   # Deterministic classification
                 "num_predict": 100,   # Only need ~1 sentence
+                "num_ctx": num_ctx,
             },
-        )
+        }
+        if model_to_use.startswith(("gemma4", "qwen3")):
+            chat_kwargs["think"] = False
+        response = ollama.chat(**chat_kwargs)
     except Exception as exc:
         logger.warning("LLM guardrail failed (%s), allowing query through.", exc)
         return None

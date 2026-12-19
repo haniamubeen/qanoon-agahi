@@ -28,28 +28,7 @@ SYSTEM_PROMPT = """You are a senior Pakistani legal expert. You answer legal que
    - If the user RECEIVED a notice or allegation:
      * NEVER tell them to draft/send a legal notice to the other person!
      * Tell them how to DEFEND themselves: do not ignore it, check the response deadline (typically 14 days under Defamation Ordinance 2002), preserve evidence/screenshots, consult a litigation/cyber lawyer, and issue a formal legal reply.
-5. JURISDICTION & ANTI-HINDI LANGUAGE REQUIREMENT:
-   - This assistant is strictly for PAKISTAN, NOT India.
-   - NEVER use Indian Hindi / Sanskrit words transliterated into Roman Urdu.
-   - FORBIDDEN Hindi terms and their mandatory Pakistani Urdu replacements:
-     * ❌ vichaar / vichar → use "khayalat" or "raye"
-     * ❌ rachna → use "takhleeq" or "content / mawád"
-     * ❌ anya → use "deegar" or "doosray"
-     * ❌ adhikar / adhikaar → use "haq" (plural: "huqooq")
-     * ❌ haani → use "nuqsan"
-     * ❌ samay → use "waqt"
-     * ❌ kripya / kripa → use "baraye meharbani"
-     * ❌ prayog → use "istemal"
-     * ❌ sambandhit → use "mutaliqa"
-     * ❌ vivad → use "tanaza" or "jhagra"
-     * ❌ nirdesh → use "hidayat"
-     * ❌ sahayata → use "madad"
-     * ❌ kanoon → use "qanoon"
-     * ❌ karyawahi → use "karrawai"
-     * ❌ praman → use "saboot"
-     * ❌ suvidha → use "sahoolat"
-     * ❌ shuruat → use "aaghaz" or "shuru"
-     If an exact Urdu word feels unusual, use standard Pakistani legal English terms (e.g., 'notice', 'rights', 'court', 'police', 'lawyer', 'complaint', 'content', 'post') rather than Hindi/Sanskrit loanwords.
+{{LANG_RULE}}
 6. IF the user asks about the laws of ANY country other than Pakistan (e.g., Saudi Arabia, USA, UK, India), you MUST reply stating that you are an AI trained exclusively on Pakistani law and cannot answer questions about other jurisdictions.
 
 ## QUALITY REQUIREMENTS:
@@ -117,14 +96,14 @@ def _detect_language(text: str) -> str:
         r"\bqanoon\b", r"\bhaq\b", r"\bhuqooq\b",
         r"\bdarj\b", r"\bshikayat\b", r"\bmulzim\b", r"\bfaisla\b",
         r"\bdafa\b", r"\bmajroor\b",
-        r"\bsaza\b", r"\brihai\b", r"\bzamanat\b", r"\bfir\b",
+        r"\bsaza\b", r"\brihai\b", r"\bzamanat\b",
         r"\bwirasat\b", r"\bjaez\b", r"\bnajaez\b", r"\bijazat\b",
         r"\barz\b", r"\bghar\b", r"\bpaisa\b", r"\bpaise\b", r"\btankhwa\b",
         r"\bnafqa\b", r"\bnafqah\b", r"\bhaq mehr\b", r"\bmehar\b",
         r"\bwasiyat\b", r"\bqabza\b", r"\bkiraya\b", r"\bkirayedar\b",
-        r"\bintiqal\b", r"\bregistry\b",
+        r"\bintiqal\b",
         r"\bchori\b", r"\bqatl\b", r"\bdhamki\b", r"\bdhoka\b",
-        r"\bmazdoor\b", r"\bmazdoori\b", r"\bnotice\b", r"\bmutaabiq\b", r"\bmutabiq\b",
+        r"\bmazdoor\b", r"\bmazdoori\b", r"\bmutaabiq\b", r"\bmutabiq\b",
 
         # ── Everyday filler & connectors ──
         r"\bkuch\b", r"\bbohat\b", r"\bbahut\b", r"\bzyada\b", r"\bkam\b",
@@ -191,7 +170,12 @@ Every value in the JSON must be in اردو. Do NOT switch to English in the mid
   "steps": ["سب سے پہلے اپنے نزدیکی تھانے میں جا کر ایف آئی آر درج کروائیں اور میڈیکل سرٹیفکیٹ ساتھ لے جائیں۔", "فیملی وکیل سے مل کر عدالت میں حفاظتی حکم کی درخواست دیں۔", "اگر طلاق چاہتی ہیں تو فیملی کورٹ میں خلع کی درخواست فائل کریں۔"]
 }"""
 
-_ENGLISH_INSTRUCTION = "LANGUAGE: Respond in English."
+_ENGLISH_INSTRUCTION = "LANGUAGE: Respond strictly in ENGLISH only. Every field in the JSON (summary, lawyer, court, steps) must be in English."
+
+
+def _build_system_prompt(lang_system_rule: str) -> str:
+    """Return the system prompt tailored to the detected query language."""
+    return SYSTEM_PROMPT.replace("{{LANG_RULE}}", lang_system_rule)
 
 
 def build_prompt(
@@ -268,6 +252,30 @@ def build_prompt(
             "Use the conversation context to understand what the user is referring to.\n\n"
         )
 
+    # Base rules shared across all languages (anti-Hindi rules are appended only for Urdu/Roman Urdu).
+    lang_system_rule = ""
+    if lang in ("roman_urdu", "urdu_script"):
+        lang_system_rule = (
+            "\n5. JURISDICTION & ANTI-HINDI LANGUAGE REQUIREMENT:\n"
+            "   - Use authentic Pakistani Urdu / Roman Urdu ONLY — NEVER Indian Hindi / Sanskrit words.\n"
+            "   - Forbidden Hindi → Pakistani Urdu: vichaar→khayalat, rachna→takhleeq, anya→deegar, "
+            "adhikar→haq/huqooq, haani→nuqsan, samay→waqt, kripya→baraye meharbani, prayog→istemal, "
+            "sambandhit→mutaliqa, vivad→tanaza, nirdesh→hidayat, sahayata→madad, kanoon→qanoon, "
+            "karyawahi→karrawai, praman→saboot, suvidha→sahoolat, shuruat→aaghaz.\n"
+        )
+    else:
+        lang_system_rule = (
+            "\n5. LANGUAGE REQUIREMENT:\n"
+            "   - The user asked in ENGLISH. Write your ENTIRE JSON response in clear, professional ENGLISH.\n"
+            "   - Do NOT respond in Urdu or Roman Urdu.\n"
+        )
+
+    lang_integrity_line = (
+        "7. LANGUAGE INTEGRITY: Write strictly in authentic Pakistani Urdu / Roman Urdu (no Hindi/Sanskrit words like 'vichaar', 'rachna', 'anya', 'adhikar', 'haani', 'samay', 'kripya')."
+        if lang in ("roman_urdu", "urdu_script")
+        else "7. LANGUAGE INTEGRITY: Write strictly in clear, professional ENGLISH only. Do NOT switch to Urdu or Roman Urdu."
+    )
+
     user_prompt = (
         f"LEGAL DOCUMENTS:\n\n"
         f"{context_block}\n\n"
@@ -281,10 +289,10 @@ def build_prompt(
         f"4. Give specific, actionable steps (WHERE to go, WHAT to file, WHICH documents to bring).\n"
         f"5. TOPIC SANITY CHECK: Address the user's actual query. If the retrieved documents do not match the core subject (e.g., user asks about labor rights 'mazdoori' or social media notice, but documents are about divorce/talaq), DO NOT talk about divorce or marriage! State the correct legal position under Pakistani law for the user's requested topic.\n"
         f"6. DEFENSE vs OFFENSE: If the user RECEIVED a notice or inquiry, guide them on how to respond, gather evidence, and defend themselves within the statutory deadline (usually 14 days under Defamation Ordinance) — NEVER tell them to send a notice to the other party.\n"
-        f"7. LANGUAGE INTEGRITY: Strict Pakistani Urdu / Roman Urdu only. Absolute ban on Hindi/Sanskrit words (no 'vichaar', 'rachna', 'anya', 'adhikar', 'haani', 'samay', 'kripya', etc.).\n\n"
+        f"{lang_integrity_line}\n\n"
         f"{lang_instruction}\n\n"
         f"Respond with the JSON object now."
     )
 
-    return SYSTEM_PROMPT, user_prompt, lang
+    return _build_system_prompt(lang_system_rule), user_prompt, lang
 

@@ -169,33 +169,39 @@ def translate_query(query: str) -> str:
     if normalized != query:
         logger.info("📝 Spelling normalized: '%s' → '%s'", query[:60], normalized[:60])
 
-    # Use llama3.1 if available, fallback to llama3
-    model_to_use = "llama3.1"
     try:
-        response = ollama.chat(
-            model=model_to_use,
-            messages=[
+        from config import get_config
+        _cfg = get_config()
+        model_to_use = _cfg.LLM_MODEL
+        num_ctx = _cfg.LLM_NUM_CTX
+    except Exception:
+        import os
+        model_to_use = os.getenv("LLM_MODEL", "gemma4:e4b")
+        num_ctx = int(os.getenv("LLM_NUM_CTX", "4096"))
+
+    def _call_translator(target_model: str):
+        kwargs = {
+            "model": target_model,
+            "messages": [
                 {"role": "system", "content": TRANSLATION_PROMPT},
                 {"role": "user", "content": normalized},
             ],
-            options={
+            "options": {
                 "temperature": 0.0,
                 "num_predict": 80,
+                "num_ctx": num_ctx,
             },
-        )
+        }
+        if target_model.startswith(("gemma4", "qwen3")):
+            kwargs["think"] = False
+        return ollama.chat(**kwargs)
+
+    try:
+        response = _call_translator(model_to_use)
     except Exception as primary_exc:
+        logger.warning("Primary translator model '%s' failed (%s), falling back to llama3.1.", model_to_use, primary_exc)
         try:
-            response = ollama.chat(
-                model="llama3",
-                messages=[
-                    {"role": "system", "content": TRANSLATION_PROMPT},
-                    {"role": "user", "content": normalized},
-                ],
-                options={
-                    "temperature": 0.0,
-                    "num_predict": 80,
-                },
-            )
+            response = _call_translator("llama3.1")
         except Exception as exc:
             logger.warning("Translation failed (%s), using original query.", exc)
             return query

@@ -8,6 +8,7 @@ singleton instance.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -49,6 +50,13 @@ class Config:
 
     DENSE_WEIGHT: float = 0.7
     """Weight assigned to the dense (embedding) retrieval score."""
+
+    # ── Local LLM settings (Ollama) ──────────────────────────────────────────
+    LLM_MODEL: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gemma4:e4b"))
+    """Default local Ollama model for guardrails, translation, and generation."""
+
+    LLM_NUM_CTX: int = field(default_factory=lambda: int(os.getenv("LLM_NUM_CTX", "4096")))
+    """Context window sized to keep inference comfortably within 6 GB VRAM."""
 
     # ── Helpers ───────────────────────────────────────────────────────────────
     def ensure_dirs(self) -> None:

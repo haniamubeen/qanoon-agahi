@@ -96,7 +96,14 @@ class LegalResponse(BaseModel):
 
 
 # ── Default model name ──────────────────────────────────────────────────────
-DEFAULT_MODEL = "llama3.1"
+try:
+    from config import get_config as _get_config
+    DEFAULT_MODEL = _get_config().LLM_MODEL
+    _DEFAULT_NUM_CTX = _get_config().LLM_NUM_CTX
+except Exception:
+    import os as _os
+    DEFAULT_MODEL = _os.getenv("LLM_MODEL", "gemma4:e4b")
+    _DEFAULT_NUM_CTX = int(_os.getenv("LLM_NUM_CTX", "4096"))
 
 # ── Anti-Hindi Pakistani Urdu Sanitizer ──────────────────────────────────────
 _HINDI_TO_URDU_REPLACEMENTS: list[tuple[str, str]] = [
@@ -367,7 +374,7 @@ def generate_response(
     Args:
         system_prompt: The system-level instructions.
         user_prompt: The user query + retrieved documents.
-        model: Ollama model name (default: 'llama3').
+        model: Ollama model name (default: configured ``LLM_MODEL`` / 'gemma4:e4b').
 
     Returns:
         A validated dictionary with keys: summary, docs, lawyer, court, steps.
@@ -389,18 +396,25 @@ def generate_response(
         {"role": "user", "content": user_prompt},
     ]
 
+    response_schema = LegalResponse.model_json_schema()
+
     for attempt in range(1, max_attempts + 1):
         logger.info("🟢 Sending prompt to Ollama model '%s' (attempt %d)…", model, attempt)
 
         try:
-            response = ollama.chat(
-                model=model,
-                messages=messages,
-                options={
-                    "temperature": 0.2 if attempt == 1 else 0.4,
+            chat_kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "format": response_schema,
+                "options": {
+                    "temperature": 0.0,
                     "num_predict": 4096,
+                    "num_ctx": _DEFAULT_NUM_CTX,
                 },
-            )
+            }
+            if model.startswith(("gemma4", "qwen3")):
+                chat_kwargs["think"] = False
+            response = ollama.chat(**chat_kwargs)
         except Exception as exc:
             raise RuntimeError(
                 f"Failed to connect to Ollama. Is it running? Error: {exc}"

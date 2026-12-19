@@ -245,7 +245,7 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           Voice Settings
         </h4>
         <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
-          Powered by Microsoft Neural TTS · Urdu + English
+          100% Offline Local TTS · Kokoro + Orpheus Urdu
         </p>
       </div>
 

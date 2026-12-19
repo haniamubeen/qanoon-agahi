@@ -91,8 +91,8 @@ def run_rag_pipeline(query: str, top_k: int = 5, conversation_history: list[dict
     console.print(f"  [dim]Search engine unloaded. RAM freed for LLM.[/dim]")
 
     # Step 4: Generate response from local LLM
-    console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from Llama-3.1…")
-    response = generate_response(system_prompt, user_prompt)
+    console.print(f"\n[bold {PISTACHIO}]🤖 Step 4:[/] Generating response from {cfg.LLM_MODEL}…")
+    response = generate_response(system_prompt, user_prompt, model=cfg.LLM_MODEL)
 
     # Attach detected language so frontend can apply RTL styling
     response["language"] = detected_lang
