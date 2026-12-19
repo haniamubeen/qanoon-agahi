@@ -25,7 +25,7 @@ if %errorlevel% neq 0 (
 cd /d "%~dp0backend"
 
 if not exist "venv\Scripts\activate.bat" (
-    echo Creating Python virtual environment (venv)...
+    echo Creating Python virtual environment ^(venv^)...
     python -m venv venv
     if %errorlevel% neq 0 (
         echo [ERROR] Failed to create virtual environment.
