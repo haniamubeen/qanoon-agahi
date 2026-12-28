@@ -286,6 +286,16 @@ export async function apiDeleteChatSession(sessionId) {
 
 // ── TTS API (Protected) ─────────────────────────────────────────────────────
 
+async function _extractTTSError(res, fallback) {
+  try {
+    const data = await res.json();
+    if (data && data.detail) return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+  } catch {
+    // Ignore non-JSON error bodies
+  }
+  return fallback;
+}
+
 export async function apiTTSPrepare(text, language = 'english', voice = null, signal = undefined) {
   const body = { text, language };
   if (voice) body.voice = voice;
@@ -295,7 +305,7 @@ export async function apiTTSPrepare(text, language = 'english', voice = null, si
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok) throw new Error('TTS prepare failed');
+  if (!res.ok) throw new Error(await _extractTTSError(res, 'TTS prepare failed'));
   return res.json();
 }
 
@@ -309,8 +319,8 @@ export async function apiTTSSpeak(text, language = 'english', voice = null, rate
     body: JSON.stringify(body),
     signal: options.signal,
   });
-  if (!res.ok) throw new Error('TTS generation failed');
-  return res.blob(); // Returns audio/wav blob
+  if (!res.ok) throw new Error(await _extractTTSError(res, 'TTS generation failed'));
+  return res.blob(); // Returns audio/wav or audio/mpeg blob
 }
 
 export async function apiTTSVoices() {

@@ -211,9 +211,10 @@ def _transliterate_roman_urdu(text: str) -> str | None:
             ],
             "options": {
                 "temperature": 0.0,
-                "num_predict": max(256, min(2048, len(text) * 2)),
-                "num_ctx": num_ctx,
+                "num_predict": max(180, min(1024, int(len(text) * 1.8))),
+                "num_ctx": 2048,
             },
+            "keep_alive": "5m",
         }
         if model.startswith(("gemma4", "qwen3")):
             kwargs["think"] = False
@@ -265,10 +266,14 @@ def _decode_orpheus_tokens(raw_text: str, snac_model) -> np.ndarray | None:
 
 def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
     """Synthesize natural Pakistani Urdu speech offline via Orpheus-Urdu + SNAC."""
+    import time
+
+    t_snac = time.perf_counter()
     snac_model = _load_snac()
+    logger.info("SNAC ready in %.2fs", time.perf_counter() - t_snac)
     sr = 24000
     pause = np.zeros(int(sr * 0.16), dtype=np.float32)
-    chunks = _chunk_text(text, max_chars=140)
+    chunks = _chunk_text(text, max_chars=120)
     if not chunks:
         raise ValueError("Text contains no speakable content.")
 
@@ -276,35 +281,45 @@ def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
     chunks = chunks[:8]
     segments: list[np.ndarray] = []
 
-    for chunk in chunks:
+    for idx, chunk in enumerate(chunks, start=1):
         prompt = f"<custom_token_3>{chunk}<|eot_id|><custom_token_4><custom_token_5><custom_token_1>"
-        max_tokens = min(800, max(250, len(chunk) * 9))
+        max_tokens = min(900, max(280, len(chunk) * 10))
         payload = json.dumps({
             "model": _ORPHEUS_OLLAMA_MODEL,
             "prompt": prompt,
             "raw": True,
             "stream": False,
-            "keep_alive": "2m",
+            "keep_alive": "5m",
             "options": {
-                "temperature": 0.3,
-                "top_p": 0.85,
-                "repeat_penalty": 1.15,
+                # temp=0.3 breaks Orpheus stop-token emission (always hits length);
+                # temp=0.6 + repeat_penalty=1.1 stops cleanly and runs much faster.
+                "temperature": 0.6,
+                "top_p": 0.9,
+                "repeat_penalty": 1.1,
                 "num_predict": max_tokens,
                 "num_ctx": 2048,
-                "stop": ["<custom_token_2>", "<|eot_id|>"],
+                "stop": ["<custom_token_2>", "<|eot_id|>", "<|end_of_text|>"],
             },
         }).encode("utf-8")
 
+        t_gen = time.perf_counter()
         req = urllib.request.Request(
             _OLLAMA_GENERATE_URL,
             data=payload,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=90) as r:
             data = json.loads(r.read())
 
         raw_out = data.get("response", "")
+        gen_dt = time.perf_counter() - t_gen
+        t_dec = time.perf_counter()
         audio = _decode_orpheus_tokens(raw_out, snac_model)
+        dec_dt = time.perf_counter() - t_dec
+        logger.info(
+            "Orpheus chunk %d/%d: chars=%d gen=%.2fs (reason=%s, tokens=%s) snac=%.2fs",
+            idx, len(chunks), len(chunk), gen_dt, data.get("done_reason"), data.get("eval_count"), dec_dt,
+        )
         if audio is not None and audio.size > 0:
             segments.append(audio)
             segments.append(pause)
@@ -369,6 +384,13 @@ async def _synthesize_edge_urdu_mp3(text: str, edge_voice: str, rate_str: str | 
     return bytes(audio_data)
 
 
+def _normalize_requested_voice(requested_voice: str | None) -> str | None:
+    """Ignore stale/unknown voice IDs from old localStorage entries."""
+    if requested_voice and requested_voice in LOCAL_VOICES:
+        return requested_voice
+    return None
+
+
 def _is_urdu_voice(voice_id: str | None) -> bool:
     return bool(voice_id and voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] in ("orpheus", "edge"))
 
@@ -377,11 +399,12 @@ def _needs_transliteration(text: str, language: str | None, requested_voice: str
     """Return True whenever Roman Urdu text should be transliterated to Urdu script."""
     if _URDU_SCRIPT_RE.search(text):
         return False
+    req_voice = _normalize_requested_voice(requested_voice)
     # If user explicitly picked an English Kokoro voice, respect it
-    if requested_voice in ("kokoro-af-heart", "kokoro-bm-george"):
+    if req_voice in ("kokoro-af-heart", "kokoro-bm-george"):
         return False
     # Always transliterate if user explicitly picked an Urdu voice
-    if _is_urdu_voice(requested_voice):
+    if _is_urdu_voice(req_voice):
         return True
     if language == "roman_urdu":
         return True
@@ -397,13 +420,14 @@ def _needs_transliteration(text: str, language: str | None, requested_voice: str
 
 def _resolve_voice(text: str, language: str | None, requested_voice: str | None) -> tuple[str, bool]:
     """Return (voice_id, has_urdu_script) for the given text & preference."""
+    req_voice = _normalize_requested_voice(requested_voice)
     has_urdu_script = bool(_URDU_SCRIPT_RE.search(text))
     if has_urdu_script:
-        if _is_urdu_voice(requested_voice):
-            return requested_voice, True
+        if _is_urdu_voice(req_voice):
+            return req_voice, True
         return LANGUAGE_DEFAULTS.get("urdu_script", "orpheus-urdu-zia"), True
-    if requested_voice in ("kokoro-af-heart", "kokoro-bm-george"):
-        return requested_voice, False
+    if req_voice in ("kokoro-af-heart", "kokoro-bm-george"):
+        return req_voice, False
     return LANGUAGE_DEFAULTS.get("english", "kokoro-af-heart"), False
 
 
@@ -419,26 +443,34 @@ async def prepare_tts(
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
     text = request.text[:1500]
+    req_voice = _normalize_requested_voice(request.voice)
+    wanted_translit = _needs_transliteration(text, request.language, req_voice)
     translit_failed = False
 
-    if _needs_transliteration(text, request.language, request.voice):
+    if wanted_translit:
         transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
         if transliterated:
             text = transliterated
         else:
             translit_failed = True
-            logger.warning("Roman Urdu transliteration returned empty; cannot speak with Urdu script voice.")
+            logger.warning("Roman Urdu transliteration returned empty; refusing silent English fallback.")
 
-    voice_id, has_urdu_script = _resolve_voice(text, request.language, request.voice)
-    if translit_failed and _is_urdu_voice(request.voice):
+    # Never silently downgrade Roman Urdu or an explicit Urdu voice to English Kokoro!
+    if translit_failed:
         raise HTTPException(
             status_code=503,
-            detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running and try again.",
+            detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running with gemma4:e4b and try again.",
         )
 
-    max_chunk = 320 if (voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] == "edge") else (140 if _is_urdu_voice(voice_id) else 220)
+    voice_id, has_urdu_script = _resolve_voice(text, request.language, req_voice)
+    engine = LOCAL_VOICES[voice_id]["engine"]
+    max_chunk = 320 if engine == "edge" else (110 if engine == "orpheus" else 220)
     chunks = _chunk_text(text, max_chars=max_chunk)[:10]
 
+    logger.info(
+        "TTS prepare: req_voice=%s -> voice=%s (engine=%s, lang=%s, chunks=%d, translit=%s)",
+        request.voice, voice_id, engine, request.language, len(chunks), wanted_translit,
+    )
     return {
         "chunks": chunks,
         "voice": voice_id,
@@ -451,25 +483,26 @@ async def speak(
     request: TTSRequest,
     current_user=Depends(get_current_user),
 ):
-    """Convert text to speech locally (100% offline) and return WAV audio."""
+    """Convert text to speech locally (100% offline default) and return WAV/MP3 audio."""
     if not request.text or not request.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
     text = request.text[:1500]
+    req_voice = _normalize_requested_voice(request.voice)
 
-    # For Roman Urdu, transliterate locally to Urdu script so Orpheus-Urdu
-    # speaks with authentic Pakistani Urdu pronunciation (unless already prepared).
-    if not request.skip_translit and _needs_transliteration(text, request.language, request.voice):
+    # For Roman Urdu, transliterate locally to Urdu script so Urdu voices
+    # speak with authentic Pakistani Urdu pronunciation (unless already prepared).
+    if not request.skip_translit and _needs_transliteration(text, request.language, req_voice):
         transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
         if transliterated:
             text = transliterated
-        elif _is_urdu_voice(request.voice):
+        else:
             raise HTTPException(
                 status_code=503,
-                detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running and try again.",
+                detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running with gemma4:e4b and try again.",
             )
 
-    voice_id, _ = _resolve_voice(text, request.language, request.voice)
+    voice_id, _ = _resolve_voice(text, request.language, req_voice)
 
     voice_info = LOCAL_VOICES[voice_id]
     speaking_rate = _parse_speaking_rate(request.rate)

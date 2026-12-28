@@ -33,11 +33,33 @@ function useSpeech() {
     return localStorage.getItem('qa_tts_rate') || '+0%';
   });
 
-  // Load available voices from backend
+  // Load available voices from backend & clear stale saved voice IDs
   useEffect(() => {
     apiTTSVoices()
-      .then(data => setVoices(data.voices || []))
+      .then(data => {
+        const list = data.voices || [];
+        setVoices(list);
+        const saved = localStorage.getItem('qa_tts_voice') || '';
+        if (saved && saved !== 'browser_native' && !list.some(v => v.name === saved)) {
+          localStorage.removeItem('qa_tts_voice');
+          setSelectedVoice('');
+        }
+      })
       .catch(() => {}); // Silently fail if backend not available
+  }, []);
+
+  // Keep selectedVoice and rate synchronized across all rendered message cards
+  useEffect(() => {
+    const onSettingsSync = () => {
+      setSelectedVoice(localStorage.getItem('qa_tts_voice') || '');
+      setRate(localStorage.getItem('qa_tts_rate') || '+0%');
+    };
+    window.addEventListener('qa-tts-settings-changed', onSettingsSync);
+    window.addEventListener('storage', onSettingsSync);
+    return () => {
+      window.removeEventListener('qa-tts-settings-changed', onSettingsSync);
+      window.removeEventListener('storage', onSettingsSync);
+    };
   }, []);
 
   // Stop all playback and cancel in-flight fetches immediately
@@ -73,12 +95,18 @@ function useSpeech() {
 
   const selectVoice = useCallback((voiceName) => {
     setSelectedVoice(voiceName);
-    localStorage.setItem('qa_tts_voice', voiceName);
+    if (voiceName) {
+      localStorage.setItem('qa_tts_voice', voiceName);
+    } else {
+      localStorage.removeItem('qa_tts_voice');
+    }
+    window.dispatchEvent(new Event('qa-tts-settings-changed'));
   }, []);
 
   const changeRate = useCallback((newRate) => {
     setRate(newRate);
     localStorage.setItem('qa_tts_rate', newRate);
+    window.dispatchEvent(new Event('qa-tts-settings-changed'));
   }, []);
 
   // Offline / Air-Gapped SpeechSynthesis fallback
@@ -158,11 +186,15 @@ function useSpeech() {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsLoading(true);
-    setProgress('1/…');
+    setProgress('Preparing…');
+
+    // Always read the latest persisted selection in case another card changed it
+    const activeVoice = localStorage.getItem('qa_tts_voice') || '';
+    const activeRate = localStorage.getItem('qa_tts_rate') || '+0%';
 
     // If user explicitly chose device voice
-    if (selectedVoice === 'browser_native') {
-      return await speakNative(text, language, rate);
+    if (activeVoice === 'browser_native') {
+      return await speakNative(text, language, activeRate);
     }
 
     const playBlob = (blob) => new Promise((resolve, reject) => {
@@ -178,20 +210,46 @@ function useSpeech() {
       audio.play().catch(reject);
     });
 
-    // Offline chunked synthesis: prepare once (single transliteration), play chunk 1 ASAP, prefetch next
+    // Helper: enforce a per-request timeout so Listen never stays stuck spinning forever
+    const withTimeout = async (fn, ms) => {
+      const reqCtrl = new AbortController();
+      const onParentAbort = () => reqCtrl.abort();
+      controller.signal.addEventListener('abort', onParentAbort);
+      const timer = setTimeout(() => reqCtrl.abort(), ms);
+      try {
+        return await fn(reqCtrl.signal);
+      } catch (err) {
+        if (reqCtrl.signal.aborted && !controller.signal.aborted) {
+          throw new Error(`TTS request timed out after ${Math.round(ms / 1000)}s. Please try again or pick Uzma/Asad.`);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        controller.signal.removeEventListener('abort', onParentAbort);
+      }
+    };
+
+    // Offline-first chunked synthesis: prepare once (single transliteration), play chunk 1 ASAP, prefetch next
     try {
-      const prepared = await apiTTSPrepare(text, language, selectedVoice || null, controller.signal);
+      const prepared = await withTimeout(
+        (sig) => apiTTSPrepare(text, language, activeVoice || null, sig),
+        60000
+      );
       if (sessionIdRef.current !== mySession) return { fallback: false };
 
       const chunks = (prepared.chunks && prepared.chunks.length > 0) ? prepared.chunks : [text];
-      const targetVoice = prepared.voice || selectedVoice || null;
+      const targetVoice = prepared.voice || activeVoice || null;
       const targetLang = prepared.language || language;
+      const chunkTimeoutMs = targetVoice === 'orpheus-urdu-zia' ? 95000 : 45000;
 
       const fetchChunk = (idx) =>
-        apiTTSSpeak(chunks[idx], targetLang, targetVoice, rate, {
-          skipTranslit: true,
-          signal: controller.signal,
-        });
+        withTimeout(
+          (sig) => apiTTSSpeak(chunks[idx], targetLang, targetVoice, activeRate, {
+            skipTranslit: true,
+            signal: sig,
+          }),
+          chunkTimeoutMs
+        );
 
       let nextPromise = fetchChunk(0);
 
@@ -220,15 +278,22 @@ function useSpeech() {
       }
       return { fallback: false };
     } catch (neuralErr) {
-      if (neuralErr && neuralErr.name === 'AbortError') {
+      if (neuralErr && neuralErr.name === 'AbortError' && controller.signal.aborted) {
         return { fallback: false };
       }
       if (sessionIdRef.current !== mySession) {
         return { fallback: false };
       }
-      console.warn('[TTS] Local TTS failed, activating browser-native fallback:', neuralErr);
+      // Do NOT silently hijack an explicit voice selection or Urdu/Roman Urdu with Windows English voice!
+      const isUrduOrRoman = language === 'urdu_script' || language === 'roman_urdu';
+      if (activeVoice || isUrduOrRoman) {
+        console.error('[TTS] Selected/Urdu voice failed:', neuralErr);
+        stop();
+        throw neuralErr;
+      }
+      console.warn('[TTS] Auto English TTS failed, activating browser-native fallback:', neuralErr);
       try {
-        const res = await speakNative(text, language, rate);
+        const res = await speakNative(text, language, activeRate);
         return res;
       } catch (nativeErr) {
         console.error('[TTS] Native fallback also failed:', nativeErr);
@@ -476,8 +541,9 @@ export default function StructuredResponse({ data }) {
       }
     } catch (err) {
       console.error('[TTS] Audio playback error:', err);
-      setTtsError('Could not play audio. Please ensure device sound is enabled.');
-      setTimeout(() => setTtsError(null), 5000);
+      const msg = (err && err.message) ? err.message : 'Could not play audio. Please try again.';
+      setTtsError(msg);
+      setTimeout(() => setTtsError(null), 8000);
     }
   };
 
