@@ -1,13 +1,11 @@
 """
-tts.py – Offline-First Text-to-Speech API for Qanoon Agahi.
+tts.py – Hybrid Natural Text-to-Speech API for Qanoon Agahi.
 
-Default engines (100% offline / air-gapped, zero cloud calls):
-  - English:     Kokoro-82M ONNX (CPU-only, ~4x faster than real-time, natural voices)
-  - Urdu script: Orpheus-Urdu-TTS-Zia-Mohyeddin (GGUF via Ollama, tuned calmer) + local SNAC 24 kHz decoder (CPU)
-  - Roman Urdu:  Transliterated locally to Urdu script via configured LLM -> Orpheus-Urdu
-
-Optional online engines (ONLY used when explicitly selected in Voice Settings):
-  - edge-ur-uzma / edge-ur-asad: Microsoft Edge neural Pakistani Urdu voices (edge-tts)
+Active voices:
+  - English (default):     Kokoro-82M ONNX (100% offline, CPU-only, ~4x faster than real-time)
+  - Urdu / Roman (default): Microsoft Edge Neural (ur-PK-UzmaNeural / AsadNeural, crystal-clear
+                            Pakistani pronunciation; Roman Urdu is transliterated locally first)
+  - Urdu (offline fallback): Orpheus-Urdu-TTS-Zia-Mohyeddin (GGUF via Ollama) + SNAC 24 kHz (CPU)
 """
 
 from __future__ import annotations
@@ -63,7 +61,7 @@ LOCAL_VOICES = {
     },
     "orpheus-urdu-zia": {
         "name": "orpheus-urdu-zia",
-        "display_name": "Zia (Pakistani Urdu · Offline)",
+        "display_name": "Zia (Pakistani Urdu · Offline Fallback)",
         "language": "ur-PK",
         "gender": "Male",
         "engine": "orpheus",
@@ -71,7 +69,7 @@ LOCAL_VOICES = {
     },
     "edge-ur-uzma": {
         "name": "edge-ur-uzma",
-        "display_name": "Uzma (Pakistani Urdu · Online · Natural)",
+        "display_name": "Uzma (Pakistani Urdu · Recommended)",
         "language": "ur-PK",
         "gender": "Female",
         "engine": "edge",
@@ -80,7 +78,7 @@ LOCAL_VOICES = {
     },
     "edge-ur-asad": {
         "name": "edge-ur-asad",
-        "display_name": "Asad (Pakistani Urdu · Online · Natural)",
+        "display_name": "Asad (Pakistani Urdu · Natural)",
         "language": "ur-PK",
         "gender": "Male",
         "engine": "edge",
@@ -90,8 +88,8 @@ LOCAL_VOICES = {
 }
 
 LANGUAGE_DEFAULTS = {
-    "urdu_script": "orpheus-urdu-zia",
-    "roman_urdu": "orpheus-urdu-zia",
+    "urdu_script": "edge-ur-uzma",
+    "roman_urdu": "edge-ur-uzma",
     "english": "kokoro-af-heart",
 }
 
@@ -180,51 +178,80 @@ def _chunk_text(text: str, max_chars: int = 180) -> list[str]:
 
 
 # ── Roman Urdu → Urdu Script Transliteration (via local Ollama LLM) ──────────
-_TRANSLIT_PROMPT = """Convert Pakistani Roman Urdu text into accurate Urdu script (اردو) for text-to-speech.
+_TRANSLIT_PROMPT = """Convert Pakistani Roman Urdu text into accurate, speech-friendly Urdu script (اردو) for text-to-speech.
 
 Rules:
 1. Convert every Roman Urdu word into natural, properly spelled Urdu script (e.g., "aapko" → "آپ کو", "qanoon" → "قانون", "waqeel" → "وکیل", "adalat" → "عدالت").
-2. Convert short English legal acronyms into natural Urdu phonetics (e.g., "FIR" → "ایف آئی آر", "PECA" → "پیکا", "CNIC" → "شناختی کارڈ").
-3. Preserve the EXACT meaning and sentence structure. Do NOT summarize, skip sentences, or add commentary.
-4. Output ONLY the Urdu script text. Nothing else."""
+2. Convert English legal acronyms and terms into natural spoken Urdu phonetics (e.g., "FIR" → "ایف آئی آر", "PECA" → "پیکا", "CNIC" → "شناختی کارڈ").
+3. Write numbers in natural spoken Urdu words where short (e.g., "14 din" → "چودہ دن", "Marhala 1" → "مرحلہ اول", "Marhala 2" → "مرحلہ دوم", "2025" → "دو ہزار پچیس").
+4. Avoid symbols that hurt TTS flow: replace "/" with "یا", remove parentheses/brackets, and use simple commas/full stops (، ۔).
+5. Preserve the EXACT meaning and sentence order. Do NOT summarize, skip sentences, or add commentary.
+6. Output ONLY the clean Urdu script text. Nothing else."""
+
+_URDU_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
+
+
+def _normalize_urdu_for_tts(text: str) -> str:
+    """Strip noisy symbols/punctuation so Urdu TTS voices pronounce cleanly."""
+    cleaned = _URDU_DIACRITICS_RE.sub("", text)
+    cleaned = cleaned.replace("/", " یا ")
+    cleaned = cleaned.replace("؛", "، ")
+    cleaned = cleaned.replace(":", "، ")
+    cleaned = re.sub(r"[()\[\]{}\"*#`]", " ", cleaned)
+    cleaned = re.sub(r"\s+([،۔؟!])", r"\1", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
 
 
 def _transliterate_roman_urdu(text: str) -> str | None:
-    """Convert Roman Urdu text to Urdu script using the configured local LLM."""
+    """Convert Roman Urdu text to Urdu script using the configured local LLM.
+
+    Retries once on transient Ollama cold-start / CUDA init 500 errors.
+    """
     try:
         import ollama
         from config import get_config
 
         cfg = get_config()
         model = cfg.LLM_MODEL
-        num_ctx = cfg.LLM_NUM_CTX
     except Exception as exc:
         logger.warning("Cannot load Ollama/config for Roman Urdu transliteration: %s", exc)
         return None
 
-    try:
-        kwargs = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": _TRANSLIT_PROMPT},
-                {"role": "user", "content": text},
-            ],
-            "options": {
-                "temperature": 0.0,
-                "num_predict": max(180, min(1024, int(len(text) * 1.8))),
-                "num_ctx": 2048,
-            },
-            "keep_alive": "5m",
-        }
-        if model.startswith(("gemma4", "qwen3")):
-            kwargs["think"] = False
-        resp = ollama.chat(**kwargs)
-        out = resp["message"]["content"].strip()
-        if out and _URDU_SCRIPT_RE.search(out):
-            logger.info("Transliterated Roman Urdu -> Urdu script (%d -> %d chars)", len(text), len(out))
-            return out
-    except Exception as exc:
-        logger.warning("Roman Urdu transliteration failed (%s).", exc)
+    kwargs = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _TRANSLIT_PROMPT},
+            {"role": "user", "content": text},
+        ],
+        "options": {
+            "temperature": 0.0,
+            "num_predict": max(180, min(1024, int(len(text) * 1.8))),
+            "num_ctx": 2048,
+        },
+        "keep_alive": "5m",
+    }
+    if model.startswith(("gemma4", "qwen3")):
+        kwargs["think"] = False
+
+    for attempt in range(1, 3):
+        try:
+            resp = ollama.chat(**kwargs)
+            out = resp["message"]["content"].strip()
+            if out and _URDU_SCRIPT_RE.search(out):
+                out = _normalize_urdu_for_tts(out)
+                logger.info("Transliterated Roman Urdu -> Urdu script (%d -> %d chars, attempt %d)", len(text), len(out), attempt)
+                return out
+            logger.warning("Transliteration attempt %d returned no Urdu script.", attempt)
+            return None
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            is_transient = "500" in err_lower or "cuda" in err_lower or "llama-server" in err_lower
+            if attempt == 1 and is_transient:
+                logger.warning("Transient Ollama error during transliteration (%s); retrying once…", exc)
+                continue
+            logger.warning("Roman Urdu transliteration failed (%s).", exc)
+            return None
     return None
 
 
@@ -425,7 +452,7 @@ def _resolve_voice(text: str, language: str | None, requested_voice: str | None)
     if has_urdu_script:
         if _is_urdu_voice(req_voice):
             return req_voice, True
-        return LANGUAGE_DEFAULTS.get("urdu_script", "orpheus-urdu-zia"), True
+        return LANGUAGE_DEFAULTS.get("urdu_script", "edge-ur-uzma"), True
     if req_voice in ("kokoro-af-heart", "kokoro-bm-george"):
         return req_voice, False
     return LANGUAGE_DEFAULTS.get("english", "kokoro-af-heart"), False
@@ -463,8 +490,10 @@ async def prepare_tts(
         )
 
     voice_id, has_urdu_script = _resolve_voice(text, request.language, req_voice)
+    if has_urdu_script:
+        text = _normalize_urdu_for_tts(text)
     engine = LOCAL_VOICES[voice_id]["engine"]
-    max_chunk = 320 if engine == "edge" else (110 if engine == "orpheus" else 220)
+    max_chunk = 360 if engine == "edge" else (110 if engine == "orpheus" else 220)
     chunks = _chunk_text(text, max_chars=max_chunk)[:10]
 
     logger.info(
@@ -502,7 +531,9 @@ async def speak(
                 detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running with gemma4:e4b and try again.",
             )
 
-    voice_id, _ = _resolve_voice(text, request.language, req_voice)
+    voice_id, has_urdu_script = _resolve_voice(text, request.language, req_voice)
+    if has_urdu_script:
+        text = _normalize_urdu_for_tts(text)
 
     voice_info = LOCAL_VOICES[voice_id]
     speaking_rate = _parse_speaking_rate(request.rate)
@@ -516,18 +547,23 @@ async def speak(
     if voice_info["engine"] == "edge":
         try:
             mp3_bytes = await _synthesize_edge_urdu_mp3(text, voice_info["edge_voice"], request.rate)
+            return Response(
+                content=mp3_bytes,
+                media_type="audio/mpeg",
+                headers={
+                    "Content-Disposition": "inline; filename=tts_response.mp3",
+                    "Content-Length": str(len(mp3_bytes)),
+                    "Accept-Ranges": "bytes",
+                },
+            )
         except Exception as exc:
-            logger.error("Optional online Edge TTS failed: %s", exc)
-            raise HTTPException(status_code=503, detail=f"Online Urdu voice unavailable (check internet): {exc}")
-        return Response(
-            content=mp3_bytes,
-            media_type="audio/mpeg",
-            headers={
-                "Content-Disposition": "inline; filename=tts_response.mp3",
-                "Content-Length": str(len(mp3_bytes)),
-                "Accept-Ranges": "bytes",
-            },
-        )
+            # In Auto mode, gracefully fall back to offline Orpheus Zia when internet is down
+            if req_voice is None:
+                logger.warning("Auto Edge Urdu failed (%s); falling back to offline orpheus-urdu-zia.", exc)
+                voice_id = "orpheus-urdu-zia"
+            else:
+                logger.error("Selected online Edge TTS failed: %s", exc)
+                raise HTTPException(status_code=503, detail=f"Online Urdu voice unavailable (check internet): {exc}")
 
     try:
         wav_bytes = await asyncio.to_thread(_synthesize_wav_bytes, text, voice_id, speaking_rate)
@@ -574,5 +610,6 @@ async def list_voices(current_user=Depends(get_current_user)):
     return {
         "voices": voices,
         "defaults": LANGUAGE_DEFAULTS,
-        "offline_default": True,
+        "offline_default": False,
+        "offline_fallback": "orpheus-urdu-zia",
     }

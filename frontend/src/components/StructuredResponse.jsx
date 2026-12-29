@@ -353,7 +353,7 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           Voice Settings
         </h4>
         <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
-          Offline-first TTS · Kokoro + Orpheus · Optional Online Urdu
+          Kokoro (Offline EN) · Uzma/Asad (Natural UR) · Zia (Offline UR)
         </p>
       </div>
 
