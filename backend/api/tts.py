@@ -1,11 +1,12 @@
 """
-tts.py – Hybrid Natural Text-to-Speech API for Qanoon Agahi.
+tts.py – 100% Offline Local Text-to-Speech API for Qanoon Agahi.
 
-Active voices:
-  - English (default):     Kokoro-82M ONNX (100% offline, CPU-only, ~4x faster than real-time)
-  - Urdu / Roman (default): Microsoft Edge Neural (ur-PK-UzmaNeural / AsadNeural, crystal-clear
-                            Pakistani pronunciation; Roman Urdu is transliterated locally first)
-  - Urdu (offline fallback): Orpheus-Urdu-TTS-Zia-Mohyeddin (GGUF via Ollama) + SNAC 24 kHz (CPU)
+Strictly air-gapped (ZERO cloud API calls):
+  - English:     Kokoro-82M ONNX (CPU-only, ~4x faster than real-time, natural voices)
+  - Urdu script: AI4Bharat Indic-Parler-TTS q4f16 ONNX + DAC 44.1 kHz (GPU CUDA via
+                 onnxruntime-gpu + Ollama's bundled CUDA 13 DLLs, CPU fallback)
+  - Roman Urdu:  Transliterated locally to clean Urdu script via configured Ollama LLM
+                 -> synthesized offline by Indic-Parler-TTS (Zainab or Rohit)
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ import asyncio
 import io
 import json
 import logging
+import os
 import re
+import sysconfig
 import threading
-import urllib.request
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -32,82 +35,119 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/tts", tags=["Text-to-Speech"])
 
-# ── Local Model Paths & Constants ────────────────────────────────────────────
+# ── Local Model Paths ────────────────────────────────────────────────────────
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _TTS_MODELS_DIR = _BACKEND_DIR / "models" / "tts"
 _KOKORO_DIR = _TTS_MODELS_DIR / "kokoro"
-_SNAC_DIR = _TTS_MODELS_DIR / "snac_24khz"
-_ORPHEUS_OLLAMA_MODEL = "hf.co/mradermacher/Orpheus-Urdu-TTS-Zia-Mohyeddin-GGUF:Q4_K_M"
-_OLLAMA_GENERATE_URL = "http://127.0.0.1:11434/api/generate"
+_PARLER_DIR = _TTS_MODELS_DIR / "indic_parler"
+_PARLER_DAC_PATH = _PARLER_DIR / "dac" / "onnx" / "decoder_model_fp16.onnx"
+
+_PARLER_SR = 44100
 
 LOCAL_VOICES = {
     "kokoro-af-heart": {
         "name": "kokoro-af-heart",
-        "display_name": "Heart (English US Female · Offline)",
+        "display_name": "Heart (English US Female)",
         "language": "en-US",
         "gender": "Female",
         "engine": "kokoro",
         "kokoro_voice": "af_heart",
         "kokoro_lang": "en-us",
+        "offline": True,
     },
     "kokoro-bm-george": {
         "name": "kokoro-bm-george",
-        "display_name": "George (English UK Male · Offline)",
+        "display_name": "George (English UK Male)",
         "language": "en-GB",
         "gender": "Male",
         "engine": "kokoro",
         "kokoro_voice": "bm_george",
         "kokoro_lang": "en-gb",
-    },
-    "orpheus-urdu-zia": {
-        "name": "orpheus-urdu-zia",
-        "display_name": "Zia (Pakistani Urdu · Offline Fallback)",
-        "language": "ur-PK",
-        "gender": "Male",
-        "engine": "orpheus",
         "offline": True,
     },
-    "edge-ur-uzma": {
-        "name": "edge-ur-uzma",
-        "display_name": "Uzma (Pakistani Urdu · Recommended)",
+    "indic-ur-zainab": {
+        "name": "indic-ur-zainab",
+        "display_name": "Zainab (Urdu Female)",
         "language": "ur-PK",
         "gender": "Female",
-        "engine": "edge",
-        "edge_voice": "ur-PK-UzmaNeural",
-        "offline": False,
+        "engine": "indic_parler",
+        "speaker_desc": (
+            "Zainab's voice is clear and natural with a moderate speed and pitch. "
+            "The recording is of very high quality, with the speaker's voice sounding "
+            "very close up and no background noise."
+        ),
+        "offline": True,
     },
-    "edge-ur-asad": {
-        "name": "edge-ur-asad",
-        "display_name": "Asad (Pakistani Urdu · Natural)",
+    "indic-ur-rohit": {
+        "name": "indic-ur-rohit",
+        "display_name": "Rohit (Urdu Male)",
         "language": "ur-PK",
         "gender": "Male",
-        "engine": "edge",
-        "edge_voice": "ur-PK-AsadNeural",
-        "offline": False,
+        "engine": "indic_parler",
+        "speaker_desc": (
+            "Rohit's voice is clear and natural with a moderate speed and pitch. "
+            "The recording is of very high quality, with the speaker's voice sounding "
+            "very close up and no background noise."
+        ),
+        "offline": True,
     },
 }
 
 LANGUAGE_DEFAULTS = {
-    "urdu_script": "edge-ur-uzma",
-    "roman_urdu": "edge-ur-uzma",
+    "urdu_script": "indic-ur-zainab",
+    "roman_urdu": "indic-ur-zainab",
     "english": "kokoro-af-heart",
 }
 
 _RATE_PATTERN = re.compile(r"^([+-])(\d{1,3})%$")
 _URDU_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_URDU_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?۔])\s+|\n+")
-_CUSTOM_TOKEN_RE = re.compile(r"<custom_token_(\d+)>")
 
-# ── Thread-safe Lazy Model Caches (CPU-only) ─────────────────────────────────
+# ── Thread-safe Lazy Model Caches ────────────────────────────────────────────
 _kokoro_instance = None
-_snac_model = None
-_cache_lock = threading.Lock()
+_parler_bundle: dict | None = None
+_desc_hidden_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+_kokoro_lock = threading.Lock()
+_parler_lock = threading.Lock()
+_dlls_registered = False
+
+
+def _register_cuda_dlls() -> None:
+    """Register bundled CUDA/cuDNN DLL folders (Ollama + pip nvidia packages)."""
+    global _dlls_registered
+    if _dlls_registered:
+        return
+    _dlls_registered = True
+
+    candidate_dirs: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        candidate_dirs.append(Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v13")
+        candidate_dirs.append(Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12")
+
+    try:
+        sp = Path(sysconfig.get_paths()["purelib"])
+        nv_dir = sp / "nvidia"
+        if nv_dir.exists():
+            candidate_dirs.extend(nv_dir.glob("*/bin"))
+    except Exception:
+        pass
+
+    for d in candidate_dirs:
+        if d.exists():
+            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(str(d))
+                except OSError:
+                    pass
 
 
 def _load_kokoro():
     """Load and cache Kokoro-82M ONNX model on CPU (offline, zero VRAM)."""
     global _kokoro_instance
-    with _cache_lock:
+    with _kokoro_lock:
         if _kokoro_instance is not None:
             return _kokoro_instance
         onnx_path = _KOKORO_DIR / "kokoro-v1.0.onnx"
@@ -121,19 +161,100 @@ def _load_kokoro():
         return _kokoro_instance
 
 
-def _load_snac():
-    """Load and cache local SNAC 24 kHz audio codec decoder on CPU (offline)."""
-    global _snac_model
-    with _cache_lock:
-        if _snac_model is not None:
-            return _snac_model
-        if not _SNAC_DIR.exists() or not (_SNAC_DIR / "config.json").exists():
-            raise FileNotFoundError(f"SNAC 24kHz decoder not found in {_SNAC_DIR}.")
-        from snac import SNAC
-        logger.info("Loading offline SNAC 24kHz decoder from %s (CPU)…", _SNAC_DIR)
-        _snac_model = SNAC.from_pretrained(str(_SNAC_DIR)).to("cpu").eval()
-        logger.info("SNAC 24kHz decoder ready.")
-        return _snac_model
+def _load_parler():
+    """Load and cache Indic-Parler-TTS q4f16 ONNX + DAC 44.1 kHz decoder."""
+    global _parler_bundle
+    if _parler_bundle is not None:
+        return _parler_bundle
+
+    required = [
+        _PARLER_DIR / "config.json",
+        _PARLER_DIR / "tokenizer.json",
+        _PARLER_DIR / "text_encoder_q4f16.onnx",
+        _PARLER_DIR / "decoder_model_q4f16.onnx",
+        _PARLER_DIR / "decoder_with_past_model_q4f16.onnx",
+        _PARLER_DAC_PATH,
+    ]
+    missing = [str(p) for p in required if not p.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "Indic-Parler-TTS offline files missing. Re-run download_model.py. Missing: "
+            + ", ".join(missing)
+        )
+
+    _register_cuda_dlls()
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
+    if hasattr(ort, "preload_dlls"):
+        try:
+            ort.preload_dlls()
+        except Exception as exc:
+            logger.debug("ort.preload_dlls skipped: %s", exc)
+
+    cfg = json.loads((_PARLER_DIR / "config.json").read_text(encoding="utf-8"))
+    dec_cfg = cfg.get("decoder", {})
+    num_codebooks = int(dec_cfg.get("num_codebooks", 9))
+    pad_id = int(dec_cfg.get("pad_token_id", 1024))
+    eos_id = int(dec_cfg.get("eos_token_id", 1024))
+    bos_id = int(dec_cfg.get("bos_token_id", 1025))
+
+    avail = ort.get_available_providers()
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
+
+    sess_opts = ort.SessionOptions()
+    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+    t0 = time.perf_counter()
+    tokenizer = Tokenizer.from_file(str(_PARLER_DIR / "tokenizer.json"))
+    sess_enc = ort.InferenceSession(str(_PARLER_DIR / "text_encoder_q4f16.onnx"), sess_opts, providers=providers)
+    sess_dec0 = ort.InferenceSession(str(_PARLER_DIR / "decoder_model_q4f16.onnx"), sess_opts, providers=providers)
+    sess_dec = ort.InferenceSession(str(_PARLER_DIR / "decoder_with_past_model_q4f16.onnx"), sess_opts, providers=providers)
+    sess_dac = ort.InferenceSession(str(_PARLER_DAC_PATH), sess_opts, providers=providers)
+
+    _parler_bundle = {
+        "tokenizer": tokenizer,
+        "sess_enc": sess_enc,
+        "sess_dec0": sess_dec0,
+        "sess_dec": sess_dec,
+        "sess_dac": sess_dac,
+        "dec0_out_names": [o.name for o in sess_dec0.get_outputs()],
+        "dec_out_names": [o.name for o in sess_dec.get_outputs()],
+        "num_codebooks": num_codebooks,
+        "pad_id": pad_id,
+        "eos_id": eos_id,
+        "bos_id": bos_id,
+        "active_providers": sess_dec.get_providers(),
+    }
+    logger.info(
+        "Indic-Parler-TTS loaded in %.2fs (providers=%s)",
+        time.perf_counter() - t0,
+        _parler_bundle["active_providers"],
+    )
+    return _parler_bundle
+
+
+def _encode_parler_text(tokenizer, text: str) -> np.ndarray:
+    """Encode text with the shared LlamaTokenizerFast and append EOS=1 if needed."""
+    ids = list(tokenizer.encode(text).ids)
+    if not ids or ids[-1] != 1:
+        ids.append(1)
+    return np.array([ids], dtype=np.int64)
+
+
+def _get_speaker_hidden(bundle: dict, voice_id: str, speaker_desc: str) -> tuple[np.ndarray, np.ndarray]:
+    """Encode and cache the speaker description hidden states once per voice."""
+    cached = _desc_hidden_cache.get(voice_id)
+    if cached is not None:
+        return cached
+    desc_ids = _encode_parler_text(bundle["tokenizer"], speaker_desc)
+    desc_mask = np.ones_like(desc_ids, dtype=np.int64)
+    enc_hidden = bundle["sess_enc"].run(
+        None,
+        {"input_ids": desc_ids, "attention_mask": desc_mask},
+    )[0]
+    _desc_hidden_cache[voice_id] = (enc_hidden, desc_mask)
+    return enc_hidden, desc_mask
 
 
 def _parse_speaking_rate(rate_str: str | None) -> float:
@@ -148,7 +269,7 @@ def _parse_speaking_rate(rate_str: str | None) -> float:
     return max(0.6, min(1.6, 1.0 + delta))
 
 
-def _chunk_text(text: str, max_chars: int = 180) -> list[str]:
+def _chunk_text(text: str, max_chars: int = 120) -> list[str]:
     """Split text into natural sentence chunks for fast, clean synthesis."""
     raw_parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text.strip()) if p.strip()]
     chunks: list[str] = []
@@ -177,7 +298,7 @@ def _chunk_text(text: str, max_chars: int = 180) -> list[str]:
     return chunks
 
 
-# ── Roman Urdu → Urdu Script Transliteration (via local Ollama LLM) ──────────
+# ── Roman Urdu → Urdu Script Transliteration (100% Local Ollama LLM) ─────────
 _TRANSLIT_PROMPT = """Convert Pakistani Roman Urdu text into accurate, speech-friendly Urdu script (اردو) for text-to-speech.
 
 Rules:
@@ -187,8 +308,6 @@ Rules:
 4. Avoid symbols that hurt TTS flow: replace "/" with "یا", remove parentheses/brackets, and use simple commas/full stops (، ۔).
 5. Preserve the EXACT meaning and sentence order. Do NOT summarize, skip sentences, or add commentary.
 6. Output ONLY the clean Urdu script text. Nothing else."""
-
-_URDU_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670]")
 
 
 def _normalize_urdu_for_tts(text: str) -> str:
@@ -229,7 +348,7 @@ def _transliterate_roman_urdu(text: str) -> str | None:
             "num_predict": max(180, min(1024, int(len(text) * 1.8))),
             "num_ctx": 2048,
         },
-        "keep_alive": "5m",
+        "keep_alive": "2m",
     }
     if model.startswith(("gemma4", "qwen3")):
         kwargs["think"] = False
@@ -240,7 +359,10 @@ def _transliterate_roman_urdu(text: str) -> str | None:
             out = resp["message"]["content"].strip()
             if out and _URDU_SCRIPT_RE.search(out):
                 out = _normalize_urdu_for_tts(out)
-                logger.info("Transliterated Roman Urdu -> Urdu script (%d -> %d chars, attempt %d)", len(text), len(out), attempt)
+                logger.info(
+                    "Transliterated Roman Urdu -> Urdu script (%d -> %d chars, attempt %d)",
+                    len(text), len(out), attempt,
+                )
                 return out
             logger.warning("Transliteration attempt %d returned no Urdu script.", attempt)
             return None
@@ -255,104 +377,142 @@ def _transliterate_roman_urdu(text: str) -> str | None:
     return None
 
 
-# ── Orpheus-Urdu Synthesis (Ollama GGUF + local SNAC 24 kHz decoder) ─────────
-def _decode_orpheus_tokens(raw_text: str, snac_model) -> np.ndarray | None:
-    """Convert Orpheus <custom_token_X> output into a 24 kHz mono float32 waveform."""
-    import torch
-
-    raw_nums = _CUSTOM_TOKEN_RE.findall(raw_text)
-    ids: list[int] = []
-    for raw in raw_nums:
-        val = int(raw)
-        if val < 10:
-            continue
-        code = val - 10 - ((len(ids) % 7) * 4096)
-        if 0 <= code < 4096:
-            ids.append(code)
-
-    n_frames = len(ids) // 7
-    if n_frames == 0:
-        return None
-
-    ids = ids[: n_frames * 7]
-    c0, c1, c2 = [], [], []
-    for j in range(n_frames):
-        i = 7 * j
-        c0.append(ids[i])
-        c1.extend([ids[i + 1], ids[i + 4]])
-        c2.extend([ids[i + 2], ids[i + 3], ids[i + 5], ids[i + 6]])
-
-    with torch.inference_mode():
-        audio = snac_model.decode([
-            torch.tensor([c0], dtype=torch.int32),
-            torch.tensor([c1], dtype=torch.int32),
-            torch.tensor([c2], dtype=torch.int32),
-        ])
-    return audio.squeeze().cpu().numpy().astype(np.float32)
+# ── Indic-Parler-TTS Synthesis (100% Offline ONNX + DAC 44.1 kHz) ────────────
+def _sample_codebooks(
+    step_logits: np.ndarray,
+    rng: np.random.Generator,
+    eos_id: int,
+    num_codebooks: int,
+    temp: float = 0.7,
+    top_k: int = 30,
+) -> np.ndarray:
+    """Sample one AR step across all 9 DAC codebooks (valid range: 0..eos_id)."""
+    x = step_logits[:, : eos_id + 1].astype(np.float64)
+    if temp <= 0:
+        return np.argmax(x, axis=-1).astype(np.int64)
+    x = x / temp
+    out_ids = np.zeros(num_codebooks, dtype=np.int64)
+    for k in range(num_codebooks):
+        row = x[k]
+        if top_k < row.shape[0]:
+            thresh = np.partition(row, -top_k)[-top_k]
+            row = np.where(row >= thresh, row, -1e9)
+        row = row - np.max(row)
+        p = np.exp(row)
+        p /= np.sum(p)
+        out_ids[k] = rng.choice(row.shape[0], p=p)
+    return out_ids
 
 
-def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
-    """Synthesize natural Pakistani Urdu speech offline via Orpheus-Urdu + SNAC."""
-    import time
+def _synthesize_parler_chunk(bundle: dict, voice_id: str, speaker_desc: str, chunk: str) -> np.ndarray:
+    """Synthesize one clean Urdu chunk into 44.1 kHz mono float32 waveform."""
+    num_cb = bundle["num_codebooks"]
+    eos_id = bundle["eos_id"]
+    bos_id = bundle["bos_id"]
 
-    t_snac = time.perf_counter()
-    snac_model = _load_snac()
-    logger.info("SNAC ready in %.2fs", time.perf_counter() - t_snac)
-    sr = 24000
-    pause = np.zeros(int(sr * 0.16), dtype=np.float32)
-    chunks = _chunk_text(text, max_chars=120)
-    if not chunks:
-        raise ValueError("Text contains no speakable content.")
+    enc_hidden, desc_mask = _get_speaker_hidden(bundle, voice_id, speaker_desc)
+    prompt_ids = _encode_parler_text(bundle["tokenizer"], chunk)
+    prompt_mask = np.ones_like(prompt_ids, dtype=np.int64)
+    prompt_len = prompt_ids.shape[1]
 
-    # Cap total chunks to keep interactive response latency reasonable
-    chunks = chunks[:8]
-    segments: list[np.ndarray] = []
+    max_steps = min(750, max(200, int(len(chunk) * 7.8)))
+    codec_bos = np.full((1, num_cb, 1), bos_id, dtype=np.int64)
 
-    for idx, chunk in enumerate(chunks, start=1):
-        prompt = f"<custom_token_3>{chunk}<|eot_id|><custom_token_4><custom_token_5><custom_token_1>"
-        max_tokens = min(900, max(280, len(chunk) * 10))
-        payload = json.dumps({
-            "model": _ORPHEUS_OLLAMA_MODEL,
-            "prompt": prompt,
-            "raw": True,
-            "stream": False,
-            "keep_alive": "5m",
-            "options": {
-                # temp=0.3 breaks Orpheus stop-token emission (always hits length);
-                # temp=0.6 + repeat_penalty=1.1 stops cleanly and runs much faster.
-                "temperature": 0.6,
-                "top_p": 0.9,
-                "repeat_penalty": 1.1,
-                "num_predict": max_tokens,
-                "num_ctx": 2048,
-                "stop": ["<custom_token_2>", "<|eot_id|>", "<|end_of_text|>"],
-            },
-        }).encode("utf-8")
+    t0 = time.perf_counter()
+    outs = bundle["sess_dec0"].run(None, {
+        "codec_input_ids": codec_bos,
+        "prompt_input_ids": prompt_ids,
+        "prompt_attention_mask": prompt_mask,
+        "encoder_hidden_states": enc_hidden,
+        "encoder_attention_mask": desc_mask,
+    })
+    logits = outs[0]
+    kv = {
+        name.replace("present.", "past_key_values."): val
+        for name, val in zip(bundle["dec0_out_names"][1:], outs[1:])
+    }
 
-        t_gen = time.perf_counter()
-        req = urllib.request.Request(
-            _OLLAMA_GENERATE_URL,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=90) as r:
-            data = json.loads(r.read())
+    rng = np.random.default_rng(42)
+    generated = np.full((num_cb, max_steps), eos_id, dtype=np.int64)
+    eos_seen_at: list[int | None] = [None] * num_cb
+    cur_step = 0
+    past_len = prompt_len + 1
 
-        raw_out = data.get("response", "")
-        gen_dt = time.perf_counter() - t_gen
-        t_dec = time.perf_counter()
-        audio = _decode_orpheus_tokens(raw_out, snac_model)
-        dec_dt = time.perf_counter() - t_dec
-        logger.info(
-            "Orpheus chunk %d/%d: chars=%d gen=%.2fs (reason=%s, tokens=%s) snac=%.2fs",
-            idx, len(chunks), len(chunk), gen_dt, data.get("done_reason"), data.get("eval_count"), dec_dt,
-        )
-        if audio is not None and audio.size > 0:
-            segments.append(audio)
-            segments.append(pause)
+    for step in range(max_steps):
+        raw_next = _sample_codebooks(logits[:, -1, :], rng, eos_id, num_cb, temp=0.7, top_k=30)
+        next_tokens = np.zeros(num_cb, dtype=np.int64)
+        for k in range(num_cb):
+            if step < k:
+                next_tokens[k] = bos_id
+            elif eos_seen_at[k] is not None:
+                next_tokens[k] = eos_id
+            elif k > 0 and eos_seen_at[k - 1] is not None and (step - eos_seen_at[k - 1]) >= 1:
+                next_tokens[k] = eos_id
+                eos_seen_at[k] = step
+            else:
+                tok_k = int(raw_next[k])
+                if tok_k == eos_id:
+                    eos_seen_at[k] = step
+                next_tokens[k] = tok_k
+
+        generated[:, step] = next_tokens
+        cur_step = step + 1
+        if all(e is not None for e in eos_seen_at):
+            break
+
+        full_t = past_len + 1
+        feed = {
+            "codec_input_ids": next_tokens.reshape(1, num_cb, 1),
+            "attention_mask": np.ones((1, full_t), dtype=np.int64),
+            "encoder_attention_mask": desc_mask,
+            "cache_position": np.array([past_len], dtype=np.int64),
+        }
+        feed.update(kv)
+        outs = bundle["sess_dec"].run(None, feed)
+        logits = outs[0]
+        kv = {
+            name.replace("present.", "past_key_values."): val
+            for name, val in zip(bundle["dec_out_names"][1:], outs[1:])
+        }
+        past_len = full_t
+
+    ar_dt = time.perf_counter() - t0
+    valid_len = eos_seen_at[0] if eos_seen_at[0] is not None else max(0, cur_step - num_cb)
+    valid_len = min(valid_len, max(0, cur_step - num_cb))
+    if valid_len <= 0:
+        raise ValueError("Indic-Parler-TTS generated no valid audio frames.")
+
+    codes = np.zeros((1, num_cb, valid_len), dtype=np.int64)
+    for k in range(num_cb):
+        codes[0, k, :] = np.clip(generated[k, k : k + valid_len], 0, eos_id - 1)
+
+    t_dac = time.perf_counter()
+    audio = bundle["sess_dac"].run(None, {"audio_codes": codes})[0].squeeze().astype(np.float32)
+    logger.info(
+        "Indic-Parler chunk: voice=%s chars=%d steps=%d ar=%.2fs dac=%.2fs dur=%.2fs",
+        voice_id, len(chunk), cur_step, ar_dt, time.perf_counter() - t_dac, len(audio) / _PARLER_SR,
+    )
+    return audio
+
+
+def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str) -> bytes:
+    """Synthesize Urdu text offline via Indic-Parler-TTS into 44.1 kHz WAV bytes."""
+    with _parler_lock:
+        bundle = _load_parler()
+        pause = np.zeros(int(_PARLER_SR * 0.16), dtype=np.float32)
+        chunks = _chunk_text(text, max_chars=110)[:8]
+        if not chunks:
+            raise ValueError("Text contains no speakable content.")
+
+        segments: list[np.ndarray] = []
+        for chunk in chunks:
+            audio = _synthesize_parler_chunk(bundle, voice_id, speaker_desc, chunk)
+            if audio.size > 0:
+                segments.append(audio)
+                segments.append(pause)
 
     if not segments:
-        raise ValueError("Orpheus-Urdu did not produce valid audio tokens.")
+        raise ValueError("Indic-Parler-TTS produced empty audio.")
 
     combined = np.concatenate(segments)
     peak = float(np.max(np.abs(combined)))
@@ -361,12 +521,12 @@ def _synthesize_orpheus_urdu_wav(text: str) -> bytes:
     pcm16 = np.clip(combined * 32767.0, -32768.0, 32767.0).astype(np.int16)
 
     buf = io.BytesIO()
-    wavfile.write(buf, sr, pcm16)
+    wavfile.write(buf, _PARLER_SR, pcm16)
     return buf.getvalue()
 
 
 def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float) -> bytes:
-    """Synthesize speech fully offline and return 16-bit PCM WAV bytes."""
+    """Synthesize speech 100% offline and return 16-bit PCM WAV bytes."""
     voice_info = LOCAL_VOICES.get(voice_id)
     if not voice_info:
         raise FileNotFoundError(f"Unknown local voice: {voice_id}")
@@ -384,31 +544,16 @@ def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float) -> byt
         wavfile.write(buf, sr, pcm16)
         return buf.getvalue()
 
-    return _synthesize_orpheus_urdu_wav(text)
+    return _synthesize_parler_wav(text, voice_id, voice_info["speaker_desc"])
 
 
-# ── Request Models ───────────────────────────────────────────────────────────
+# ── Request Models & Voice Routing ───────────────────────────────────────────
 class TTSRequest(BaseModel):
     text: str
     language: Optional[str] = "english"
     voice: Optional[str] = None
     rate: Optional[str] = "+0%"
     skip_translit: Optional[bool] = False
-
-
-async def _synthesize_edge_urdu_mp3(text: str, edge_voice: str, rate_str: str | None) -> bytes:
-    """Synthesize natural Pakistani Urdu speech via optional online edge-tts."""
-    import edge_tts
-
-    safe_rate = rate_str.strip() if rate_str and _RATE_PATTERN.match(rate_str.strip()) else "+0%"
-    communicate = edge_tts.Communicate(text=text, voice=edge_voice, rate=safe_rate)
-    audio_data = bytearray()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio_data.extend(chunk["data"])
-    if not audio_data:
-        raise RuntimeError("Edge TTS returned empty audio.")
-    return bytes(audio_data)
 
 
 def _normalize_requested_voice(requested_voice: str | None) -> str | None:
@@ -419,7 +564,7 @@ def _normalize_requested_voice(requested_voice: str | None) -> str | None:
 
 
 def _is_urdu_voice(voice_id: str | None) -> bool:
-    return bool(voice_id and voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] in ("orpheus", "edge"))
+    return bool(voice_id and voice_id in LOCAL_VOICES and LOCAL_VOICES[voice_id]["engine"] == "indic_parler")
 
 
 def _needs_transliteration(text: str, language: str | None, requested_voice: str | None) -> bool:
@@ -427,15 +572,12 @@ def _needs_transliteration(text: str, language: str | None, requested_voice: str
     if _URDU_SCRIPT_RE.search(text):
         return False
     req_voice = _normalize_requested_voice(requested_voice)
-    # If user explicitly picked an English Kokoro voice, respect it
     if req_voice in ("kokoro-af-heart", "kokoro-bm-george"):
         return False
-    # Always transliterate if user explicitly picked an Urdu voice
     if _is_urdu_voice(req_voice):
         return True
     if language == "roman_urdu":
         return True
-    # Safety net: detect Roman Urdu directly from the text in case data.language was missing/wrong
     try:
         from retrieval.prompt_engine import _detect_language
         if _detect_language(text) == "roman_urdu":
@@ -452,10 +594,10 @@ def _resolve_voice(text: str, language: str | None, requested_voice: str | None)
     if has_urdu_script:
         if _is_urdu_voice(req_voice):
             return req_voice, True
-        return LANGUAGE_DEFAULTS.get("urdu_script", "edge-ur-uzma"), True
+        return LANGUAGE_DEFAULTS["urdu_script"], True
     if req_voice in ("kokoro-af-heart", "kokoro-bm-george"):
         return req_voice, False
-    return LANGUAGE_DEFAULTS.get("english", "kokoro-af-heart"), False
+    return LANGUAGE_DEFAULTS["english"], False
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
@@ -465,39 +607,35 @@ async def prepare_tts(
     request: TTSRequest,
     current_user=Depends(get_current_user),
 ):
-    """Prepare sentence chunks once (including single Roman Urdu transliteration)."""
+    """Prepare sentence chunks once (including single local Roman Urdu transliteration)."""
     if not request.text or not request.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
     text = request.text[:1500]
     req_voice = _normalize_requested_voice(request.voice)
     wanted_translit = _needs_transliteration(text, request.language, req_voice)
-    translit_failed = False
 
     if wanted_translit:
         transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
         if transliterated:
             text = transliterated
         else:
-            translit_failed = True
             logger.warning("Roman Urdu transliteration returned empty; refusing silent English fallback.")
-
-    # Never silently downgrade Roman Urdu or an explicit Urdu voice to English Kokoro!
-    if translit_failed:
-        raise HTTPException(
-            status_code=503,
-            detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running with gemma4:e4b and try again.",
-        )
+            raise HTTPException(
+                status_code=503,
+                detail="Could not convert Roman Urdu to Urdu script right now. Ensure Ollama is running with gemma4:e4b and try again.",
+            )
 
     voice_id, has_urdu_script = _resolve_voice(text, request.language, req_voice)
     if has_urdu_script:
         text = _normalize_urdu_for_tts(text)
+
     engine = LOCAL_VOICES[voice_id]["engine"]
-    max_chunk = 360 if engine == "edge" else (110 if engine == "orpheus" else 220)
+    max_chunk = 110 if engine == "indic_parler" else 220
     chunks = _chunk_text(text, max_chars=max_chunk)[:10]
 
     logger.info(
-        "TTS prepare: req_voice=%s -> voice=%s (engine=%s, lang=%s, chunks=%d, translit=%s)",
+        "TTS prepare (offline): req_voice=%s -> voice=%s (engine=%s, lang=%s, chunks=%d, translit=%s)",
         request.voice, voice_id, engine, request.language, len(chunks), wanted_translit,
     )
     return {
@@ -512,15 +650,13 @@ async def speak(
     request: TTSRequest,
     current_user=Depends(get_current_user),
 ):
-    """Convert text to speech locally (100% offline default) and return WAV/MP3 audio."""
+    """Convert text to speech 100% offline and return WAV audio."""
     if not request.text or not request.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
 
     text = request.text[:1500]
     req_voice = _normalize_requested_voice(request.voice)
 
-    # For Roman Urdu, transliterate locally to Urdu script so Urdu voices
-    # speak with authentic Pakistani Urdu pronunciation (unless already prepared).
     if not request.skip_translit and _needs_transliteration(text, request.language, req_voice):
         transliterated = await asyncio.to_thread(_transliterate_roman_urdu, text)
         if transliterated:
@@ -539,31 +675,9 @@ async def speak(
     speaking_rate = _parse_speaking_rate(request.rate)
 
     logger.info(
-        "TTS request from %s: voice=%s (engine=%s, offline=%s), lang=%s, rate=%.2f, text_len=%d",
-        current_user.email, voice_id, voice_info["engine"], voice_info.get("offline", True),
-        request.language, speaking_rate, len(text),
+        "Offline TTS request from %s: voice=%s (engine=%s), lang=%s, rate=%.2f, text_len=%d",
+        current_user.email, voice_id, voice_info["engine"], request.language, speaking_rate, len(text),
     )
-
-    if voice_info["engine"] == "edge":
-        try:
-            mp3_bytes = await _synthesize_edge_urdu_mp3(text, voice_info["edge_voice"], request.rate)
-            return Response(
-                content=mp3_bytes,
-                media_type="audio/mpeg",
-                headers={
-                    "Content-Disposition": "inline; filename=tts_response.mp3",
-                    "Content-Length": str(len(mp3_bytes)),
-                    "Accept-Ranges": "bytes",
-                },
-            )
-        except Exception as exc:
-            # In Auto mode, gracefully fall back to offline Orpheus Zia when internet is down
-            if req_voice is None:
-                logger.warning("Auto Edge Urdu failed (%s); falling back to offline orpheus-urdu-zia.", exc)
-                voice_id = "orpheus-urdu-zia"
-            else:
-                logger.error("Selected online Edge TTS failed: %s", exc)
-                raise HTTPException(status_code=503, detail=f"Online Urdu voice unavailable (check internet): {exc}")
 
     try:
         wav_bytes = await asyncio.to_thread(_synthesize_wav_bytes, text, voice_id, speaking_rate)
@@ -589,27 +703,24 @@ async def speak(
 
 @router.get("/voices")
 async def list_voices(current_user=Depends(get_current_user)):
-    """List offline-first TTS voices plus optional online Urdu voices (no network call)."""
+    """List locally available 100% offline TTS voices (zero network calls)."""
     voices = []
     for v in LOCAL_VOICES.values():
         if v["engine"] == "kokoro":
             available = (_KOKORO_DIR / "kokoro-v1.0.onnx").exists()
-        elif v["engine"] == "orpheus":
-            available = (_SNAC_DIR / "config.json").exists()
         else:
-            available = True
+            available = (_PARLER_DIR / "decoder_with_past_model_q4f16.onnx").exists() and _PARLER_DAC_PATH.exists()
         voices.append({
             "name": v["name"],
             "display_name": v["display_name"],
             "language": v["language"],
             "gender": v["gender"],
-            "offline": v.get("offline", True),
+            "offline": True,
             "available": available,
         })
 
     return {
         "voices": voices,
         "defaults": LANGUAGE_DEFAULTS,
-        "offline_default": False,
-        "offline_fallback": "orpheus-urdu-zia",
+        "offline": True,
     }

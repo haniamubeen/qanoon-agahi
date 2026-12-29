@@ -220,7 +220,7 @@ function useSpeech() {
         return await fn(reqCtrl.signal);
       } catch (err) {
         if (reqCtrl.signal.aborted && !controller.signal.aborted) {
-          throw new Error(`TTS request timed out after ${Math.round(ms / 1000)}s. Please try again or pick Uzma/Asad.`);
+          throw new Error(`TTS request timed out after ${Math.round(ms / 1000)}s. Please try again.`);
         }
         throw err;
       } finally {
@@ -240,7 +240,7 @@ function useSpeech() {
       const chunks = (prepared.chunks && prepared.chunks.length > 0) ? prepared.chunks : [text];
       const targetVoice = prepared.voice || activeVoice || null;
       const targetLang = prepared.language || language;
-      const chunkTimeoutMs = targetVoice === 'orpheus-urdu-zia' ? 95000 : 45000;
+      const chunkTimeoutMs = (targetVoice && targetVoice.startsWith('indic-ur-')) ? 120000 : 45000;
 
       const fetchChunk = (idx) =>
         withTimeout(
@@ -353,7 +353,7 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           Voice Settings
         </h4>
         <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
-          Kokoro (Offline EN) · Uzma/Asad (Natural UR) · Zia (Offline UR)
+          100% Offline Local TTS · Kokoro (EN) + Indic-Parler (UR)
         </p>
       </div>
 
