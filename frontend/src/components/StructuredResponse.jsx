@@ -243,7 +243,7 @@ function useSpeech() {
       const chunks = (prepared.chunks && prepared.chunks.length > 0) ? prepared.chunks : [text];
       const targetVoice = prepared.voice || activeVoice || null;
       const targetLang = prepared.language || language;
-      const chunkTimeoutMs = (targetVoice && targetVoice.startsWith('indic-ur-')) ? 120000 : 45000;
+      const chunkTimeoutMs = 45000;
 
       const fetchChunk = (idx) =>
         withTimeout(
@@ -356,7 +356,7 @@ function VoiceSettings({ voices, selectedVoice, onSelectVoice, rate, onChangeRat
           Voice Settings
         </h4>
         <p className="text-[10px] text-slate-400 dark:text-dark-muted mt-0.5">
-          100% Offline Local TTS · Kokoro (EN) + Indic-Parler (UR)
+          Kokoro (Offline EN) · Uzma & Asad (Natural UR)
         </p>
       </div>
 

@@ -2,11 +2,12 @@
 download_model.py – Idempotent model downloader for Qanoon Agahi.
 
 Checks which local models and Ollama models are already installed and ONLY
-downloads the ones that are missing (100% offline runtime once downloaded):
-  1. Embedding model:   backend/models/minilm
-  2. English TTS:       backend/models/tts/kokoro/{kokoro-v1.0.onnx, voices-v1.0.bin}
-  3. Urdu TTS (ONNX):   backend/models/tts/indic_parler (Indic-Parler-TTS q4f16 + DAC 44.1 kHz)
-  4. Ollama LLM:        gemma4:e4b (configurable via LLM_MODEL env var)
+downloads the ones that are missing:
+  1. Embedding model:  backend/models/minilm
+  2. English TTS:      backend/models/tts/kokoro/{kokoro-v1.0.onnx, voices-v1.0.bin}
+  3. Ollama LLM:       gemma4:e4b (configurable via LLM_MODEL env var)
+
+Note: Urdu TTS uses Uzma / Asad (edge-tts) for crystal-clear Pakistani pronunciation.
 
 Usage:
     python download_model.py
@@ -26,31 +27,12 @@ BACKEND_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BACKEND_DIR / "models"
 MINILM_DIR = MODELS_DIR / "minilm"
 KOKORO_DIR = MODELS_DIR / "tts" / "kokoro"
-PARLER_DIR = MODELS_DIR / "tts" / "indic_parler"
 
 EMBEDDING_REPO = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 KOKORO_FILES = {
     "kokoro-v1.0.onnx": "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/kokoro-v1.0.onnx",
     "voices-v1.0.bin": "https://huggingface.co/fastrtc/kokoro-onnx/resolve/main/voices-v1.0.bin",
 }
-PARLER_REPO = "naklitechie/indic-parler-tts-ONNX"
-PARLER_FILES = [
-    "config.json",
-    "generation_config.json",
-    "special_tokens_map.json",
-    "tokenizer.json",
-    "tokenizer.model",
-    "tokenizer_config.json",
-    "text_encoder_q4f16.onnx",
-    "text_encoder_q4f16.onnx.data",
-    "decoder_model_q4f16.onnx",
-    "decoder_model_q4f16.onnx.data",
-    "decoder_with_past_model_q4f16.onnx",
-    "decoder_with_past_model_q4f16.onnx.data",
-]
-DAC_REPO = "onnx-community/dac_44khz-ONNX"
-DAC_FILE = "onnx/decoder_model_fp16.onnx"
-
 DEFAULT_OLLAMA_MODELS = [
     os.getenv("LLM_MODEL", "gemma4:e4b"),
 ]
@@ -96,37 +78,6 @@ def ensure_kokoro() -> bool:
             print(f"[ERROR] Failed to download {filename}: {exc}")
             ok = False
     return ok
-
-
-def ensure_indic_parler() -> bool:
-    """Download Indic-Parler-TTS q4f16 ONNX + DAC 44.1 kHz vocoder if missing."""
-    dac_target = PARLER_DIR / "dac" / DAC_FILE
-    if all((PARLER_DIR / fn).exists() for fn in PARLER_FILES) and dac_target.exists():
-        print(f"[SKIP] Indic-Parler-TTS ONNX bundle already exists: {PARLER_DIR}")
-        return True
-
-    try:
-        from huggingface_hub import hf_hub_download
-
-        PARLER_DIR.mkdir(parents=True, exist_ok=True)
-        for fn in PARLER_FILES:
-            if (PARLER_DIR / fn).exists():
-                print(f"[SKIP] {fn} already exists")
-                continue
-            print(f"[DOWNLOAD] {PARLER_REPO}/{fn} ...", flush=True)
-            hf_hub_download(repo_id=PARLER_REPO, filename=fn, local_dir=str(PARLER_DIR))
-
-        if not dac_target.exists():
-            dac_dir = PARLER_DIR / "dac"
-            dac_dir.mkdir(parents=True, exist_ok=True)
-            print(f"[DOWNLOAD] {DAC_REPO}/{DAC_FILE} ...", flush=True)
-            hf_hub_download(repo_id=DAC_REPO, filename=DAC_FILE, local_dir=str(dac_dir))
-
-        print(f"[OK] Indic-Parler-TTS ONNX bundle ready in {PARLER_DIR}")
-        return True
-    except Exception as exc:
-        print(f"[ERROR] Failed to download Indic-Parler-TTS ONNX: {exc}")
-        return False
 
 
 def _get_installed_ollama_models() -> set[str] | None:
@@ -205,7 +156,6 @@ def main() -> int:
     results = [
         ("MiniLM Embeddings", ensure_minilm()),
         ("Kokoro-82M English TTS", ensure_kokoro()),
-        ("Indic-Parler-TTS Urdu ONNX", ensure_indic_parler()),
     ]
     if not args.skip_ollama:
         results.append(("Ollama Models", ensure_ollama_models(DEFAULT_OLLAMA_MODELS)))
