@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { FileText, Scale, MapPin, ListChecks, Bot, Volume2, VolumeX, ChevronDown, Settings2, Loader2 } from 'lucide-react';
-import { apiTTSPrepare, apiTTSSpeak, apiTTSVoices } from '../api';
+import { apiTTSCancel, apiTTSPrepare, apiTTSSpeak, apiTTSVoices } from '../api';
 
 function Section({ icon: Icon, iconColor, title, children, isRTL }) {
   return (
@@ -62,12 +62,15 @@ function useSpeech() {
     };
   }, []);
 
-  // Stop all playback and cancel in-flight fetches immediately
-  const stop = useCallback(() => {
+  // Stop all playback and cancel in-flight fetches + backend GPU job immediately
+  const stop = useCallback((notifyServer = false) => {
     sessionIdRef.current += 1;
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
+      if (notifyServer) {
+        apiTTSCancel();
+      }
     }
     if (audioRef.current) {
       audioRef.current.pause();
@@ -495,7 +498,7 @@ export default function StructuredResponse({ data }) {
 
   const handleListen = async () => {
     if (isPlaying || isLoading) {
-      stop();
+      stop(true);
       return;
     }
 

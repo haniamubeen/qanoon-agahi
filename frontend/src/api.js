@@ -309,6 +309,14 @@ export async function apiTTSPrepare(text, language = 'english', voice = null, si
   return res.json();
 }
 
+export async function apiTTSCancel() {
+  try {
+    await apiFetch('/api/tts/cancel', { method: 'POST' });
+  } catch {
+    // Best-effort cancellation
+  }
+}
+
 export async function apiTTSSpeak(text, language = 'english', voice = null, rate = '+0%', options = {}) {
   const body = { text, language, rate };
   if (voice) body.voice = voice;

@@ -25,7 +25,7 @@ from typing import Optional
 
 import numpy as np
 import scipy.io.wavfile as wavfile
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from api.middleware import get_current_user
@@ -110,7 +110,22 @@ _parler_bundle: dict | None = None
 _desc_hidden_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 _kokoro_lock = threading.Lock()
 _parler_lock = threading.Lock()
+_parler_cancel_gen = 0
+_parler_gen_lock = threading.Lock()
 _dlls_registered = False
+
+
+def _next_parler_job_id() -> int:
+    """Bump the active Parler job counter so any superseded/stopped job exits immediately."""
+    global _parler_cancel_gen
+    with _parler_gen_lock:
+        _parler_cancel_gen += 1
+        return _parler_cancel_gen
+
+
+def _is_parler_cancelled(job_id: int) -> bool:
+    with _parler_gen_lock:
+        return job_id != _parler_cancel_gen
 
 
 def _register_cuda_dlls() -> None:
@@ -404,7 +419,13 @@ def _sample_codebooks(
     return out_ids
 
 
-def _synthesize_parler_chunk(bundle: dict, voice_id: str, speaker_desc: str, chunk: str) -> np.ndarray:
+def _synthesize_parler_chunk(
+    bundle: dict,
+    voice_id: str,
+    speaker_desc: str,
+    chunk: str,
+    job_id: int | None = None,
+) -> np.ndarray:
     """Synthesize one clean Urdu chunk into 44.1 kHz mono float32 waveform."""
     num_cb = bundle["num_codebooks"]
     eos_id = bundle["eos_id"]
@@ -439,6 +460,10 @@ def _synthesize_parler_chunk(bundle: dict, voice_id: str, speaker_desc: str, chu
     past_len = prompt_len + 1
 
     for step in range(max_steps):
+        if job_id is not None and _is_parler_cancelled(job_id):
+            logger.info("Indic-Parler job %d cancelled at step %d/%d", job_id, step, max_steps)
+            raise RuntimeError("TTS job cancelled")
+
         raw_next = _sample_codebooks(logits[:, -1, :], rng, eos_id, num_cb, temp=0.7, top_k=30)
         next_tokens = np.zeros(num_cb, dtype=np.int64)
         for k in range(num_cb):
@@ -495,9 +520,13 @@ def _synthesize_parler_chunk(bundle: dict, voice_id: str, speaker_desc: str, chu
     return audio
 
 
-def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str) -> bytes:
+def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str, job_id: int | None = None) -> bytes:
     """Synthesize Urdu text offline via Indic-Parler-TTS into 44.1 kHz WAV bytes."""
+    if job_id is None:
+        job_id = _next_parler_job_id()
     with _parler_lock:
+        if _is_parler_cancelled(job_id):
+            raise RuntimeError("TTS job cancelled")
         bundle = _load_parler()
         pause = np.zeros(int(_PARLER_SR * 0.16), dtype=np.float32)
         chunks = _chunk_text(text, max_chars=110)[:8]
@@ -506,7 +535,7 @@ def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str) -> bytes
 
         segments: list[np.ndarray] = []
         for chunk in chunks:
-            audio = _synthesize_parler_chunk(bundle, voice_id, speaker_desc, chunk)
+            audio = _synthesize_parler_chunk(bundle, voice_id, speaker_desc, chunk, job_id=job_id)
             if audio.size > 0:
                 segments.append(audio)
                 segments.append(pause)
@@ -525,7 +554,7 @@ def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str) -> bytes
     return buf.getvalue()
 
 
-def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float) -> bytes:
+def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float, job_id: int | None = None) -> bytes:
     """Synthesize speech 100% offline and return 16-bit PCM WAV bytes."""
     voice_info = LOCAL_VOICES.get(voice_id)
     if not voice_info:
@@ -544,7 +573,7 @@ def _synthesize_wav_bytes(text: str, voice_id: str, speaking_rate: float) -> byt
         wavfile.write(buf, sr, pcm16)
         return buf.getvalue()
 
-    return _synthesize_parler_wav(text, voice_id, voice_info["speaker_desc"])
+    return _synthesize_parler_wav(text, voice_id, voice_info["speaker_desc"], job_id=job_id)
 
 
 # ── Request Models & Voice Routing ───────────────────────────────────────────
@@ -645,9 +674,18 @@ async def prepare_tts(
     }
 
 
+@router.post("/cancel")
+async def cancel_tts(current_user=Depends(get_current_user)):
+    """Immediately cancel any running Indic-Parler-TTS generation and free the GPU lock."""
+    job_id = _next_parler_job_id()
+    logger.info("TTS cancel requested by %s (new job_id=%d)", current_user.email, job_id)
+    return {"cancelled": True, "job_id": job_id}
+
+
 @router.post("/speak")
 async def speak(
     request: TTSRequest,
+    http_request: Request,
     current_user=Depends(get_current_user),
 ):
     """Convert text to speech 100% offline and return WAV audio."""
@@ -679,14 +717,36 @@ async def speak(
         current_user.email, voice_id, voice_info["engine"], request.language, speaking_rate, len(text),
     )
 
+    job_id = _next_parler_job_id() if voice_info["engine"] == "indic_parler" else None
+    synth_task = asyncio.create_task(asyncio.to_thread(_synthesize_wav_bytes, text, voice_id, speaking_rate, job_id))
+
+    # Cancel background Parler thread immediately if the browser disconnects/clicks Stop
+    async def _watch_disconnect():
+        while not synth_task.done():
+            if await http_request.is_disconnected():
+                if job_id is not None:
+                    _next_parler_job_id()
+                    logger.info("Client disconnected; cancelling Indic-Parler job %d", job_id)
+                break
+            await asyncio.sleep(0.25)
+
+    watcher = asyncio.create_task(_watch_disconnect()) if job_id is not None else None
     try:
-        wav_bytes = await asyncio.to_thread(_synthesize_wav_bytes, text, voice_id, speaking_rate)
+        wav_bytes = await synth_task
     except FileNotFoundError as exc:
         logger.error("Offline TTS model missing: %s", exc)
         raise HTTPException(status_code=503, detail=str(exc))
+    except RuntimeError as exc:
+        if "cancelled" in str(exc).lower():
+            raise HTTPException(status_code=499, detail="TTS request cancelled")
+        logger.error("Offline TTS generation failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Offline TTS generation failed: {exc}")
     except Exception as exc:
         logger.error("Offline TTS generation failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Offline TTS generation failed: {exc}")
+    finally:
+        if watcher is not None:
+            watcher.cancel()
 
     logger.info("Offline TTS audio generated: %d bytes (WAV, in-memory)", len(wav_bytes))
 
