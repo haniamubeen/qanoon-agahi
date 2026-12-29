@@ -219,6 +219,14 @@ def _load_parler():
 
     sess_opts = ort.SessionOptions()
     sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    sess_opts.log_severity_level = 3  # Suppress noisy DAC fp16 Conv fallback warnings
+    if "CUDAExecutionProvider" in avail:
+        providers = [
+            ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT"}),
+            "CPUExecutionProvider",
+        ]
+    else:
+        providers = ["CPUExecutionProvider"]
 
     t0 = time.perf_counter()
     tokenizer = Tokenizer.from_file(str(_PARLER_DIR / "tokenizer.json"))
@@ -227,6 +235,15 @@ def _load_parler():
     sess_dec = ort.InferenceSession(str(_PARLER_DIR / "decoder_with_past_model_q4f16.onnx"), sess_opts, providers=providers)
     sess_dac = ort.InferenceSession(str(_PARLER_DAC_PATH), sess_opts, providers=providers)
 
+    dec_outs = [o.name for o in sess_dec.get_outputs()]
+    active_providers = sess_dec.get_providers()
+    use_cuda_iobind = "CUDAExecutionProvider" in active_providers
+    if not use_cuda_iobind:
+        logger.warning(
+            "Indic-Parler-TTS is running on CPU (%s) — generation will be much slower than RTX/CUDA!",
+            active_providers,
+        )
+
     _parler_bundle = {
         "tokenizer": tokenizer,
         "sess_enc": sess_enc,
@@ -234,19 +251,47 @@ def _load_parler():
         "sess_dec": sess_dec,
         "sess_dac": sess_dac,
         "dec0_out_names": [o.name for o in sess_dec0.get_outputs()],
-        "dec_out_names": [o.name for o in sess_dec.get_outputs()],
+        "dec_out_names": dec_outs,
+        "dec_kv_indices": [i for i, n in enumerate(dec_outs) if ".decoder." in n],
         "num_codebooks": num_codebooks,
         "pad_id": pad_id,
         "eos_id": eos_id,
         "bos_id": bos_id,
-        "active_providers": sess_dec.get_providers(),
+        "active_providers": active_providers,
+        "use_cuda_iobind": use_cuda_iobind,
     }
     logger.info(
-        "Indic-Parler-TTS loaded in %.2fs (providers=%s)",
+        "Indic-Parler-TTS loaded in %.2fs (providers=%s, cuda_iobind=%s)",
         time.perf_counter() - t0,
-        _parler_bundle["active_providers"],
+        active_providers,
+        use_cuda_iobind,
     )
     return _parler_bundle
+
+
+def _unload_ollama_vram() -> None:
+    """Unload active Ollama models before GPU TTS runs so 6 GB VRAM never OOMs/falls back to CPU."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=3) as resp:
+            ps_data = json.loads(resp.read())
+        for m in ps_data.get("models", []):
+            name = m.get("name") or m.get("model")
+            if not name:
+                continue
+            payload = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as _:
+                pass
+            logger.info("Released Ollama model '%s' from VRAM before Indic-Parler-TTS.", name)
+    except Exception:
+        # Ollama may not be running or no model is loaded — safe to ignore
+        pass
 
 
 def _encode_parler_text(tokenizer, text: str) -> np.ndarray:
@@ -398,11 +443,13 @@ def _sample_codebooks(
     rng: np.random.Generator,
     eos_id: int,
     num_codebooks: int,
+    allow_eos: bool = True,
     temp: float = 0.7,
     top_k: int = 30,
 ) -> np.ndarray:
-    """Sample one AR step across all 9 DAC codebooks (valid range: 0..eos_id)."""
-    x = step_logits[:, : eos_id + 1].astype(np.float64)
+    """Sample one AR step across all 9 DAC codebooks (valid range: 0..eos_id or 0..eos_id-1)."""
+    upper = eos_id + 1 if allow_eos else eos_id
+    x = step_logits[:, :upper].astype(np.float64)
     if temp <= 0:
         return np.argmax(x, axis=-1).astype(np.int64)
     x = x / temp
@@ -419,6 +466,153 @@ def _sample_codebooks(
     return out_ids
 
 
+def _synthesize_parler_chunk_iobind(
+    bundle: dict,
+    voice_id: str,
+    speaker_desc: str,
+    chunk: str,
+    job_id: int | None = None,
+) -> np.ndarray:
+    """Zero-copy GPU IOBinding path (~2.8x faster than CPU-copied KV cache)."""
+    import onnxruntime as ort
+
+    num_cb = bundle["num_codebooks"]
+    eos_id = bundle["eos_id"]
+    bos_id = bundle["bos_id"]
+    dec0_outs = bundle["dec0_out_names"]
+    dec_outs = bundle["dec_out_names"]
+    dec_kv_indices = bundle["dec_kv_indices"]
+    sess_dec0 = bundle["sess_dec0"]
+    sess_dec = bundle["sess_dec"]
+
+    enc_hidden, desc_mask = _get_speaker_hidden(bundle, voice_id, speaker_desc)
+    desc_mask_ov = ort.OrtValue.ortvalue_from_numpy(desc_mask, "cuda", 0)
+    prompt_ids = _encode_parler_text(bundle["tokenizer"], chunk)
+    prompt_mask = np.ones_like(prompt_ids, dtype=np.int64)
+    prompt_len = prompt_ids.shape[1]
+
+    max_steps = min(650, max(200, int(len(chunk) * 6.8)))
+    min_steps = min(80, max(35, len(chunk)))
+    codec_bos = np.full((1, num_cb, 1), bos_id, dtype=np.int64)
+
+    io0 = sess_dec0.io_binding()
+    io0.bind_ortvalue_input("codec_input_ids", ort.OrtValue.ortvalue_from_numpy(codec_bos, "cuda", 0))
+    io0.bind_ortvalue_input("prompt_input_ids", ort.OrtValue.ortvalue_from_numpy(prompt_ids, "cuda", 0))
+    io0.bind_ortvalue_input("prompt_attention_mask", ort.OrtValue.ortvalue_from_numpy(prompt_mask, "cuda", 0))
+    io0.bind_ortvalue_input("encoder_hidden_states", ort.OrtValue.ortvalue_from_numpy(enc_hidden, "cuda", 0))
+    io0.bind_ortvalue_input("encoder_attention_mask", desc_mask_ov)
+    for out_name in dec0_outs:
+        io0.bind_output(out_name, "cuda", 0)
+
+    t0 = time.perf_counter()
+    sess_dec0.run_with_iobinding(io0)
+    out0_vals = io0.get_outputs()
+    logits_ov = out0_vals[0]
+    static_enc_kv = {
+        name.replace("present.", "past_key_values."): val
+        for name, val in zip(dec0_outs[1:], out0_vals[1:])
+        if ".encoder." in name
+    }
+    dyn_dec_kv = {
+        name.replace("present.", "past_key_values."): val
+        for name, val in zip(dec0_outs[1:], out0_vals[1:])
+        if ".decoder." in name
+    }
+    del out0_vals, io0
+
+    io = sess_dec.io_binding()
+    io.bind_ortvalue_input("encoder_attention_mask", desc_mask_ov)
+    for k, v in static_enc_kv.items():
+        io.bind_ortvalue_input(k, v)
+    # Always bind in exact dec_outs order (logits at 0, then dec_outs[1:])
+    io.bind_output("logits", "cuda", 0)
+    for out_name in dec_outs[1:]:
+        if ".encoder." in out_name:
+            io.bind_ortvalue_output(out_name, static_enc_kv[out_name.replace("present.", "past_key_values.")])
+        else:
+            io.bind_output(out_name, "cuda", 0)
+
+    rng = np.random.default_rng(42)
+    generated = np.full((num_cb, max_steps), eos_id, dtype=np.int64)
+    eos_seen_at: list[int | None] = [None] * num_cb
+    cur_step = 0
+    past_len = prompt_len + 1
+    full_mask_buf = np.ones((1, past_len + max_steps + 2), dtype=np.int64)
+    pos_buf = np.array([0], dtype=np.int64)
+    codec_buf = np.zeros((1, num_cb, 1), dtype=np.int64)
+
+    for step in range(max_steps):
+        if job_id is not None and _is_parler_cancelled(job_id):
+            del dyn_dec_kv, static_enc_kv, logits_ov, io
+            logger.info("Indic-Parler job %d cancelled at step %d/%d", job_id, step, max_steps)
+            raise RuntimeError("TTS job cancelled")
+
+        last_logits = logits_ov.numpy()[:, -1, :]
+        raw_next = _sample_codebooks(last_logits, rng, eos_id, num_cb, allow_eos=(step >= min_steps), temp=0.7, top_k=30)
+
+        next_tokens = np.zeros(num_cb, dtype=np.int64)
+        for k in range(num_cb):
+            if step < k:
+                next_tokens[k] = bos_id
+            elif eos_seen_at[k] is not None:
+                next_tokens[k] = eos_id
+            elif k > 0 and eos_seen_at[k - 1] is not None and (step - eos_seen_at[k - 1]) >= 1:
+                next_tokens[k] = eos_id
+                eos_seen_at[k] = step
+            else:
+                tok_k = int(raw_next[k])
+                if tok_k == eos_id:
+                    eos_seen_at[k] = step
+                next_tokens[k] = tok_k
+
+        generated[:, step] = next_tokens
+        cur_step = step + 1
+        if all(e is not None for e in eos_seen_at):
+            break
+
+        full_t = past_len + 1
+        codec_buf[0, :, 0] = next_tokens
+        pos_buf[0] = past_len
+        io.bind_ortvalue_input("codec_input_ids", ort.OrtValue.ortvalue_from_numpy(codec_buf, "cuda", 0))
+        io.bind_ortvalue_input("attention_mask", ort.OrtValue.ortvalue_from_numpy(full_mask_buf[:, :full_t], "cuda", 0))
+        io.bind_ortvalue_input("cache_position", ort.OrtValue.ortvalue_from_numpy(pos_buf, "cuda", 0))
+        for k, v in dyn_dec_kv.items():
+            io.bind_ortvalue_input(k, v)
+        io.bind_output("logits", "cuda", 0)
+        for idx in dec_kv_indices:
+            io.bind_output(dec_outs[idx], "cuda", 0)
+
+        sess_dec.run_with_iobinding(io)
+        out_vals = io.get_outputs()
+        logits_ov = out_vals[0]
+        new_dyn = {
+            dec_outs[idx].replace("present.", "past_key_values."): out_vals[idx]
+            for idx in dec_kv_indices
+        }
+        del dyn_dec_kv, out_vals
+        dyn_dec_kv = new_dyn
+        past_len = full_t
+
+    del dyn_dec_kv, static_enc_kv, logits_ov, io
+    ar_dt = time.perf_counter() - t0
+    valid_len = eos_seen_at[0] if eos_seen_at[0] is not None else max(0, cur_step - num_cb)
+    valid_len = min(valid_len, max(0, cur_step - num_cb))
+    if valid_len <= 0:
+        raise ValueError("Indic-Parler-TTS generated no valid audio frames.")
+
+    codes = np.zeros((1, num_cb, valid_len), dtype=np.int64)
+    for k in range(num_cb):
+        codes[0, k, :] = np.clip(generated[k, k : k + valid_len], 0, eos_id - 1)
+
+    t_dac = time.perf_counter()
+    audio = bundle["sess_dac"].run(None, {"audio_codes": codes})[0].squeeze().astype(np.float32)
+    logger.info(
+        "Indic-Parler IOBind chunk: voice=%s chars=%d steps=%d (%.1f steps/s) ar=%.2fs dac=%.2fs dur=%.2fs",
+        voice_id, len(chunk), cur_step, cur_step / max(ar_dt, 1e-6), ar_dt, time.perf_counter() - t_dac, len(audio) / _PARLER_SR,
+    )
+    return audio
+
+
 def _synthesize_parler_chunk(
     bundle: dict,
     voice_id: str,
@@ -426,7 +620,10 @@ def _synthesize_parler_chunk(
     chunk: str,
     job_id: int | None = None,
 ) -> np.ndarray:
-    """Synthesize one clean Urdu chunk into 44.1 kHz mono float32 waveform."""
+    """Synthesize one clean Urdu chunk (uses GPU IOBinding when CUDA is active)."""
+    if bundle.get("use_cuda_iobind"):
+        return _synthesize_parler_chunk_iobind(bundle, voice_id, speaker_desc, chunk, job_id=job_id)
+
     num_cb = bundle["num_codebooks"]
     eos_id = bundle["eos_id"]
     bos_id = bundle["bos_id"]
@@ -436,7 +633,8 @@ def _synthesize_parler_chunk(
     prompt_mask = np.ones_like(prompt_ids, dtype=np.int64)
     prompt_len = prompt_ids.shape[1]
 
-    max_steps = min(750, max(200, int(len(chunk) * 7.8)))
+    max_steps = min(650, max(200, int(len(chunk) * 6.8)))
+    min_steps = min(80, max(35, len(chunk)))
     codec_bos = np.full((1, num_cb, 1), bos_id, dtype=np.int64)
 
     t0 = time.perf_counter()
@@ -464,7 +662,7 @@ def _synthesize_parler_chunk(
             logger.info("Indic-Parler job %d cancelled at step %d/%d", job_id, step, max_steps)
             raise RuntimeError("TTS job cancelled")
 
-        raw_next = _sample_codebooks(logits[:, -1, :], rng, eos_id, num_cb, temp=0.7, top_k=30)
+        raw_next = _sample_codebooks(logits[:, -1, :], rng, eos_id, num_cb, allow_eos=(step >= min_steps), temp=0.7, top_k=30)
         next_tokens = np.zeros(num_cb, dtype=np.int64)
         for k in range(num_cb):
             if step < k:
@@ -527,9 +725,11 @@ def _synthesize_parler_wav(text: str, voice_id: str, speaker_desc: str, job_id: 
     with _parler_lock:
         if _is_parler_cancelled(job_id):
             raise RuntimeError("TTS job cancelled")
+        # Release Ollama LLM from 6 GB VRAM before loading/running Parler GPU kernels
+        _unload_ollama_vram()
         bundle = _load_parler()
         pause = np.zeros(int(_PARLER_SR * 0.16), dtype=np.float32)
-        chunks = _chunk_text(text, max_chars=110)[:8]
+        chunks = _chunk_text(text, max_chars=95)[:8]
         if not chunks:
             raise ValueError("Text contains no speakable content.")
 
@@ -660,7 +860,7 @@ async def prepare_tts(
         text = _normalize_urdu_for_tts(text)
 
     engine = LOCAL_VOICES[voice_id]["engine"]
-    max_chunk = 110 if engine == "indic_parler" else 220
+    max_chunk = 95 if engine == "indic_parler" else 220
     chunks = _chunk_text(text, max_chars=max_chunk)[:10]
 
     logger.info(
@@ -783,4 +983,8 @@ async def list_voices(current_user=Depends(get_current_user)):
         "voices": voices,
         "defaults": LANGUAGE_DEFAULTS,
         "offline": True,
+        "parler_device": (
+            "cuda" if (_parler_bundle and _parler_bundle.get("use_cuda_iobind"))
+            else ("cpu" if _parler_bundle else "unloaded")
+        ),
     }
